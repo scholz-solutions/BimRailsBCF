@@ -306,7 +306,8 @@ fn last_change(ours: Change, theirs: Change, is_other_newer: bool) -> Change {
     } else {
         (ours, theirs)
     };
-    if first == Change::default() {
+    let (date, author) = &first;
+    if date.is_none() && author.as_ref().is_none_or(Node::is_blank) {
         second
     } else {
         first
