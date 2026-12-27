@@ -1,0 +1,629 @@
+# User guide
+
+The examples are in Python. The last section describes the [Rust API](#rust), which has the same
+functions. The [documentation of the standard](bcf/README.md) explains the terms.
+
+- [Read, change and write a file](#read-change-and-write-a-file)
+- [Find and edit values](#find-and-edit-values)
+- [Create a topic](#create-a-topic)
+- [Viewpoints](#viewpoints)
+- [Comments](#comments)
+- [Types, statuses and other values of a project](#types-statuses-and-other-values-of-a-project)
+- [Documents and other files](#documents-and-other-files)
+- [See what is missing or wrong](#see-what-is-missing-or-wrong)
+- [Repair a document](#repair-a-document)
+- [Change the version](#change-the-version)
+- [Exchange topics with a server](#exchange-topics-with-a-server)
+- [From a table and back](#from-a-table-and-back)
+- [Merge and compare files](#merge-and-compare-files)
+- [What gets lost](#what-gets-lost)
+- [Errors](#errors)
+- [Python details](#python-details)
+- [Rust](#rust)
+
+## Read, change and write a file
+
+`Document.from_bcf` turns the bytes of a file into a `Document`, and `to_bcf` turns it back into a file:
+
+```python
+from pathlib import Path
+
+import bimrails_bcf as bcf
+
+document = bcf.Document.from_bcf(Path("clash.bcf").read_bytes())
+for topic in document.topics:
+    print(topic.title, topic.topic_status, topic.assigned_to)
+document = document.__replace__(project=bcf.Project(project_id="1", name="House"))
+Path("copy.bcf").write_bytes(document.to_bcf())
+```
+
+`clash.bcf` is the file from the [README](../README.md#usage). Any other BCF file works too, also with the extension
+`.bcfzip`, e.g. one of the
+[test cases of buildingSMART](https://github.com/buildingSMART/BCF-XML/tree/release_3_0/Test%20Cases).
+
+All objects are immutable. `__replace__` returns a copy with other values; from Python 3.13 on, you can
+write `copy.replace(document, project=project)` instead. To add or remove a part of a list, pass the whole new
+list. Only `Camera` has no `__replace__`: create a new one.
+
+`from_bcf` is tolerant. It accepts elements in a wrong order, names of another version of BCF, `\` in the paths of the
+archive and a missing `bcf.version`. Values that BCF does not allow stay in the document, and
+[`notices`](#see-what-is-missing-or-wrong) reports them. A damaged file raises an [`Error`](#errors).
+
+`to_bcf` is strict. It only writes files whose XML is valid by the schemas of BCF, so it fails if something is missing
+that they require. A file that can be read can therefore need a [repair](#repair-a-document) before it can be written.
+
+## Find and edit values
+
+`find_all` returns all values of a class, wherever they are in the document:
+
+```python
+people = {topic.assigned_to for topic in bcf.find_all(document, bcf.Topic)}
+objects = {component.ifc_guid for component in bcf.find_all(document, bcf.Component)}
+```
+
+`edit` replaces them:
+
+```python
+def close(topic: bcf.Topic) -> bcf.Topic:
+    if topic.assigned_to != "ben@example.com":
+        return topic
+    return topic.__replace__(
+        topic_status="Closed",
+        modified_date="2026-12-08T16:20:00+01:00",
+        modified_author="ben@example.com",
+    )
+
+
+document = bcf.edit(document, bcf.Topic, close)
+```
+
+Both also take a part of a document, e.g. a single topic. The library does not set `modified_date` and
+`modified_author` on its own, because it does not know who changes the document.
+
+## Create a topic
+
+```python
+import uuid
+
+wall = bcf.Topic(
+    guid=str(uuid.uuid4()),
+    title="Wall is too thin",
+    topic_type="Remark",
+    topic_status="Open",
+    priority="High",
+    labels=["Architecture"],
+    creation_date="2026-12-31T09:30:00+01:00",
+    creation_author="anna@example.com",
+    due_date="2027-01-15T00:00:00Z",
+    assigned_to="ben@example.com",
+    description="The wall next to the stairs needs 24 cm.",
+    model_files=[bcf.ModelFile(filename="architecture.ifc")],
+)
+document = document.__replace__(topics=[*document.topics, wall])
+```
+
+- Each topic needs a GUID of its own. The library does not create one.
+- Dates have a time and, if possible, a time zone. For the current time, use
+  `datetime.now(UTC).isoformat()` from the module `datetime`.
+- People are texts. BCF recommends email addresses.
+- Numbers are `str` too, exactly as in the file, with a decimal point.
+
+## Viewpoints
+
+A viewpoint is a picture, a camera and lists of objects. Each part is optional, but BCF 3.0 requires a camera if there
+is more than a picture:
+
+```python
+duct = bcf.Component(ifc_guid="2O2Fr$t4X7Zf8NOew3FNr2")
+beam = bcf.Component(ifc_guid="1hOSvn6df7F8_7GcBWlRGQ")
+
+viewpoint = bcf.Viewpoint(
+    guid=str(uuid.uuid4()),
+    snapshot=Path("clash.png").read_bytes(),
+    selection=[duct, beam],
+    visibility=bcf.Visibility(default_visibility=False, exceptions=[duct, beam]),
+    coloring=[bcf.Coloring(color="FF0000", components=[duct])],
+    camera=bcf.PerspectiveCamera(
+        camera_view_point=bcf.Point(x="2.5", y="-4", z="1.7"),
+        camera_direction=bcf.Direction(x="0", y="1", z="0"),
+        camera_up_vector=bcf.Direction(x="0", y="0", z="1"),
+        field_of_view="60",
+    ),
+)
+```
+
+The snapshot is a PNG or JPEG. The library does not make pictures. In this viewpoint, only the duct and the beam are
+visible. [Structure](bcf/structure.md#viewpoints) describes all fields, and [how the visibility
+works](bcf/structure.md#visibility).
+
+In BCF 3.0, a camera also needs `aspect_ratio`, the width of the view divided by its height. An `OrthogonalCamera` has
+`view_to_world_scale`, the height of the view in metres, instead of the angle.
+
+Where a `Camera` is expected, its content alone is enough: `bcf.PerspectiveCamera(…)` stands for
+`bcf.Camera.Perspective(bcf.PerspectiveCamera(…))`. When you read the field, you always get the `Camera`:
+
+```python
+match viewpoint.camera:
+    case bcf.Camera.Perspective(camera):
+        print("angle", camera.field_of_view)
+    case bcf.Camera.Orthogonal(camera):
+        print("height", camera.view_to_world_scale)
+```
+
+Programs must not change a viewpoint that others already have, because comments refer to it. Add another one with its
+own GUID.
+
+## Comments
+
+A comment has a text, a viewpoint or both:
+
+```python
+comment = bcf.Comment(
+    guid=str(uuid.uuid4()),
+    date="2026-12-31T09:45:00+01:00",
+    author="anna@example.com",
+    comment="Can the duct go around the beam?",
+    viewpoint_guid=viewpoint.guid,
+)
+
+
+def ask(topic: bcf.Topic) -> bcf.Topic:
+    if topic.title != "Duct runs through a beam":
+        return topic
+    return topic.__replace__(
+        viewpoints=[*topic.viewpoints, viewpoint],
+        comments=[*topic.comments, comment],
+    )
+
+
+document = bcf.edit(document, bcf.Topic, ask)
+```
+
+`viewpoint_guid` refers to a viewpoint of the same topic. BCF has no replies: the order of the comments is their order
+in the list.
+
+## Types, statuses and other values of a project
+
+`extensions` contains the values that a project has agreed on:
+
+```python
+document = document.__replace__(
+    extensions=bcf.Extensions(
+        topic_types=["Clash", "Remark"],
+        topic_statuses=["Open", "Closed"],
+        priorities=["Normal", "High"],
+        users=["anna@example.com", "ben@example.com"],
+    )
+)
+```
+
+BCF does not forbid other values, and `notices` does not report them. This example finds them:
+
+```python
+known = set(document.extensions.topic_statuses)
+if known:
+    unknown = {it.topic_status for it in document.topics} - known
+```
+
+An empty list means that the project has not said anything about the field.
+
+In BCF 2.1, the values are in a schema with the name `extensions.xsd`. The library reads and writes the lists in it,
+but no other parts of the schema.
+
+## Documents and other files
+
+A `DocumentFile` is a document in the archive, e.g. a plan. Topics refer to it by its GUID, or to a document elsewhere
+by its address:
+
+```python
+plan = bcf.DocumentFile(
+    guid=str(uuid.uuid4()),
+    filename="ground-floor.pdf",
+    content=b"%PDF-1.7 ...",
+)
+references = [
+    bcf.DocumentReference(
+        guid=str(uuid.uuid4()), document_guid=plan.guid, description="Plan"
+    ),
+    bcf.DocumentReference(guid=str(uuid.uuid4()), url="https://example.com/rules.pdf"),
+]
+first, *others = document.topics
+document = document.__replace__(
+    documents=[plan],
+    topics=[first.__replace__(document_references=references), *others],
+)
+```
+
+A reference has either a `document_guid` or a `url`.
+
+All files that BCF has no field for are in `files` as an `ArchiveFile`: in `Document.files`, or in `Topic.files` if
+they are in the folder of a topic. The path of the latter starts in this folder. This is also the place for the file
+of a BIM snippet and for models:
+
+```python
+model = bcf.ArchiveFile(path="models/walls.ifc", content=b"ISO-10303-21; ...")
+document = document.__replace__(files=[model])
+```
+
+## See what is missing or wrong
+
+```python
+for notice in document.notices():
+    print(notice)  # e.g. "topics[0].creation_date: missing"
+```
+
+`notices` checks the document against the schemas of its version and against rules in the documentation of BCF. It
+works on the document, not on the file, and changes nothing. A `Notice` has these attributes:
+
+| Attribute | Content |
+| --- | --- |
+| `path` | the field, e.g. `topics[0].comments[1].author`; indices start at 0 |
+| `kind` | see below |
+| `prevents_writing` | whether `to_bcf` fails because of it |
+| `text` | what is wrong, e.g. `must be a date and time such as 2026-12-31T09:30:00Z` |
+
+| Kind | Meaning |
+| --- | --- |
+| `missing` | The version of BCF requires the field. |
+| `malformed` | The value is not written as it has to be, e.g. a date as `31.12.2026`. |
+| `not allowed` | The version of BCF does not have the field, or it contradicts another one. |
+| `repeated` | Another part has the same GUID or path. |
+| `unresolved` | The value refers to a viewpoint or document that is not there. |
+
+`to_bcf` calls `notices` itself and fails with the first one that prevents writing. The others are for information. For
+example, BCF 2.1 allows an empty title, so a missing one does not prevent writing there. In BCF 3.0, it does.
+
+[Rules outside of the schema](bcf/structure.md#rules-outside-of-the-schema) lists what `notices` does not check.
+
+## Repair a document
+
+Many files of other programs do not follow the schemas, so `to_bcf` can fail after you have changed something else.
+The library does not repair such a document on its own. Each repair would be a statement that nobody has made, e.g.
+about the time when a topic was created. Your program or the person who uses it has to decide. These are common notices:
+
+| Notice | What you can do |
+| --- | --- |
+| `creation_date: missing` | Take the date of the first comment or of the file, or ask a person. |
+| `viewpoints[0].guid: missing` | Create a GUID. Old files have none. |
+| `field_of_view: must be a number of degrees from 45 to 60, the limits of BCF 2.1` | Change the angle, which changes what is visible, or write [BCF 3.0](#change-the-version). |
+| `creation_date: must be a date and time …` | Add a time, if there is only a date. |
+| `guid: must be a GUID …` | Create a GUID, and use it in all references to the old one. |
+
+This example does the first three. It takes the closest angle that BCF 2.1 allows:
+
+```python
+def with_date(topic: bcf.Topic) -> bcf.Topic:
+    if topic.creation_date or not topic.comments:
+        return topic
+    return topic.__replace__(creation_date=topic.comments[0].date)
+
+
+def with_guid(viewpoint: bcf.Viewpoint) -> bcf.Viewpoint:
+    if viewpoint.guid:
+        return viewpoint
+    return viewpoint.__replace__(guid=str(uuid.uuid4()))
+
+
+def within_limits(camera: bcf.PerspectiveCamera) -> bcf.PerspectiveCamera:
+    angle = float(camera.field_of_view or 60)
+    return camera.__replace__(field_of_view=str(min(max(angle, 45), 60)))
+
+
+repaired = bcf.edit(document, bcf.Topic, with_date)
+repaired = bcf.edit(repaired, bcf.Viewpoint, with_guid)
+repaired = bcf.edit(repaired, bcf.PerspectiveCamera, within_limits)
+left = [it for it in repaired.notices() if it.prevents_writing]
+```
+
+Show the notices in `left` to the person.
+
+## Change the version
+
+`Document.version` is the version that `to_bcf` writes. To convert a document, change it. The names of the
+elements and files follow from it. `notices` then says which values the other version needs or does not have.
+
+From BCF 2.1 to 3.0, values have to be added. For the `aspect_ratio` of old cameras, the documentation of BCF 3.0
+[prescribes](https://github.com/buildingSMART/BCF-XML/blob/release_3_0/Documentation/README.md#implementation-notes)
+1.0. The type and the status are a decision of this example:
+
+```python
+def for_topic(topic: bcf.Topic) -> bcf.Topic:
+    return topic.__replace__(
+        topic_type=topic.topic_type or "Remark",
+        topic_status=topic.topic_status or "Open",
+    )
+
+
+def for_camera(
+    camera: bcf.PerspectiveCamera | bcf.OrthogonalCamera,
+) -> bcf.PerspectiveCamera | bcf.OrthogonalCamera:
+    return camera.__replace__(aspect_ratio="1.0")
+
+
+def for_reference(reference: bcf.DocumentReference) -> bcf.DocumentReference:
+    return reference.__replace__(guid=reference.guid or str(uuid.uuid4()))
+
+
+converted = bcf.edit(document, bcf.Topic, for_topic)
+converted = bcf.edit(converted, bcf.PerspectiveCamera, for_camera)
+converted = bcf.edit(converted, bcf.OrthogonalCamera, for_camera)
+converted = bcf.edit(converted, bcf.DocumentReference, for_reference)
+converted = converted.__replace__(version="3.0")
+Path("clash-3.0.bcf").write_bytes(converted.to_bcf())
+```
+
+From BCF 3.0 to 2.1, set these fields to `None`: `aspect_ratio`, `server_assigned_id` and the `description` of a
+`DocumentFile`. The angle of a camera is the vertical one in BCF 3.0 and the horizontal one in BCF 2.1, so it has to be
+calculated. `in_bcf_2_1` in the [example](../examples/family_house/house.py) does this.
+
+A document from a file of BCF 2.0 has the version `2.1`.
+
+## Exchange topics with a server
+
+Programs talk to a BCF server with the [BCF API](https://github.com/buildingSMART/BCF-API/tree/release_3_0), which
+exchanges JSON. `to_json` and `from_json` translate between it and the objects of the library:
+
+```python
+request = wall.to_json()  # the body of POST …/topics
+answer = """{"guid": "0b9c2f5e-3d0f-4c57-a6d5-6a2a3a5f8c11", "title": "Wall is too thin",
+"server_assigned_id": "ARC-7", "creation_author": "anna@example.com",
+"creation_date": "2026-12-31T08:30:00Z", "authorization": {"topic_actions": ["update"]}}"""
+created = bcf.Topic.from_json(answer)
+print(created.server_assigned_id)
+```
+
+A server answers with a list if there are several objects. Take it apart with the module `json`:
+
+```python
+import json
+
+topics = [bcf.Topic.from_json(json.dumps(it)) for it in json.loads(f"[{answer}]")]
+```
+
+The library does not send anything. Addresses, signing in, pages and errors of HTTP are up to your
+program.
+
+`Project`, `Extensions`, `Topic`, `Comment`, `Viewpoint`, `ModelFile`, `DocumentReference` and `DocumentFile` have both
+methods. In the API, each of them has an address of its own, so the JSON of an object does not contain everything
+that belongs to it:
+
+| Object | Not in its JSON |
+| --- | --- |
+| `Topic` | `comments`, `viewpoints`, `model_files`, `document_references`, `related_topics`, `files` |
+| `DocumentFile` | `content`, `description` |
+| `ModelFile` | `is_external` |
+
+Send a topic first, and then its comments and viewpoints. The JSON of the API for related topics is a list of
+`{"related_topic_guid": "…"}`, for which the library has no function.
+
+- A server sets the author and the date of a topic or a comment itself. Take over what it answers, as in the example.
+- `from_json` ignores fields that a document does not have, such as `authorization` and the `topic_guid` of a comment.
+- To change something, send the whole object, not only the changed fields
+  ([source](https://github.com/buildingSMART/foundation-API#13-updating-resources-via-http-put)).
+- A viewpoint that a server returns [has neither its image nor its objects](https://github.com/buildingSMART/BCF-API/tree/release_3_0#353-get-viewpoint-service).
+  Get them from their own addresses. When you send a viewpoint, both are in the JSON.
+
+`to_json` does not check the object and writes the texts as they are. Call `notices` on the document before. In a BIM
+snippet, set `is_external` also if it is `False`, because the API requires it.
+
+## From a table and back
+
+Remarks are often collected in a table, here in `remarks.csv`:
+
+```csv
+title,type,person,description
+Door opens to the wrong side,Remark,ben@example.com,Escape route in the hall
+```
+
+This example makes one topic of each row. An empty cell is an empty text, which counts as a missing value. The
+encoding `utf-8-sig` also reads the files of Excel. In some countries, Excel separates the cells by `;`, so pass
+`delimiter=";"` to `DictReader` there:
+
+```python
+import csv
+from datetime import UTC, datetime
+
+with open("remarks.csv", newline="", encoding="utf-8-sig") as file:
+    rows = list(csv.DictReader(file))
+from_table = bcf.Document(
+    version="2.1",
+    topics=[
+        bcf.Topic(
+            guid=str(uuid.uuid4()),
+            title=row["title"],
+            topic_type=row["type"],
+            topic_status="Open",
+            creation_date=datetime.now(UTC).isoformat(timespec="seconds"),
+            creation_author="anna@example.com",
+            assigned_to=row["person"],
+            description=row["description"],
+        )
+        for row in rows
+    ],
+)
+```
+
+For the way back, choose the fields:
+
+```python
+with open("topics.csv", "w", newline="", encoding="utf-8-sig") as file:
+    writer = csv.writer(file)
+    writer.writerow(["title", "status", "person", "last comment"])
+    for topic in document.topics:
+        last = topic.comments[-1].comment if topic.comments else None
+        writer.writerow([topic.title, topic.topic_status, topic.assigned_to, last])
+```
+
+If the table comes back, find the topics again by their `guid` and not by their title.
+
+## Merge and compare files
+
+If two people have answered in their own copy of a file, the topics have the same GUIDs. BCF has no rule for putting
+them together. This example takes the fields of the topic that was changed last, and the comments and viewpoints
+of both. All of them need a GUID:
+
+```python
+from typing import TypeVar
+
+T = TypeVar("T", bcf.Comment, bcf.Viewpoint)
+
+
+def last_change(topic: bcf.Topic) -> datetime:
+    date = datetime.fromisoformat(topic.modified_date or topic.creation_date or "")
+    return date if date.tzinfo else date.replace(tzinfo=UTC)
+
+
+def joined(first: tuple[T, ...], second: tuple[T, ...]) -> list[T]:
+    by_guid = {it.guid: it for it in first} | {it.guid: it for it in second}
+    return list(by_guid.values())
+
+
+def merged(ours: bcf.Topic, theirs: bcf.Topic) -> bcf.Topic:
+    older, newer = sorted([ours, theirs], key=last_change)
+    return newer.__replace__(
+        comments=joined(older.comments, newer.comments),
+        viewpoints=joined(older.viewpoints, newer.viewpoints),
+    )
+
+
+answer_of_ben = bcf.Document.from_bcf(Path("clash-ben.bcf").read_bytes())
+ours = {it.guid: it for it in document.topics}
+theirs = {it.guid: it for it in answer_of_ben.topics}
+for guid, topic in theirs.items():
+    ours[guid] = merged(ours[guid], topic) if guid in ours else topic
+document = document.__replace__(topics=list(ours.values()))
+```
+
+Join `documents` and `files` too if the topics refer to them. A topic that is missing in one of the files was not
+necessarily deleted: the sender may have left it out.
+
+Objects with the same content are equal, so this finds the topics that are new or different to those of Ben:
+
+```python
+changed = [it for it in document.topics if theirs.get(it.guid) != it]
+```
+
+## What gets lost
+
+A file that is read and written again contains the same data, except for:
+
+- **Elements and attributes that BCF does not have**, e.g. those of a vendor.
+- **What BCF 2.0 has and 2.1 does not:** `Status`, `VerbalStatus` and `ReplyToComment` of a comment. If a topic has
+  neither a type nor a status, it gets those of its most recent comment.
+- **One of two files with the same path** in the archive. The last one counts.
+- **The names of files that are not in the archive**, e.g. of a snapshot, and the address of a schema for the
+  extensions that is not in the archive. The names in `model_files` and of a BIM snippet are kept.
+- **All parts of `extensions.xsd`** except for the lists of values.
+- **A second element where BCF has only one**, e.g. a second camera or a second topic in the same
+  `markup.bcf`. The first one counts.
+- **Empty elements**, and values that should be `true` or `false` and are something else. They count as missing.
+- **Comments and processing instructions** in the XML.
+
+`notices` does not report what was lost, because it checks the document and not the file.
+
+The form of the file can change without a change of the data:
+
+- The library makes the names of all files. Only `files` keep their paths.
+- GUIDs are in lower case. Dates have seconds and a colon in the time zone, and colors are in upper case.
+- The elements are in the order of the schema, and the encoding is UTF-8.
+- Visible, selected and colored objects of BCF 2.0 are in the lists of BCF 2.1.
+
+## Errors
+
+`from_bcf`, `to_bcf` and `from_json` raise a `bcf.Error`, which is a `ValueError`. Its text names the field that
+cannot be written, or the file in the archive and, if it is known, the line:
+
+```python
+try:
+    bcf.Document(version="2.1", topics=[bcf.Topic(title="Wall")]).to_bcf()
+except bcf.Error as error:
+    print(error)  # topics[0].guid: missing
+```
+
+`from_bcf` fails if
+
+- the data is not a ZIP archive, or the archive is damaged or encrypted
+- it contains neither a `bcf.version` nor a topic
+- it has another version than 2.0, 2.1 and 3.0
+- one of its XML files is truncated, is not correct XML or is nested too deeply
+- the unpacked files together have more than 1 GiB
+
+`to_bcf` fails if a [notice](#see-what-is-missing-or-wrong) prevents writing.
+
+A value of a wrong type, such as `title=5`, is a `TypeError`. A `version` that the library cannot write is a
+`ValueError`, but no `bcf.Error`.
+
+## Python details
+
+### Types
+
+Lists are `tuple`, and parameters take any sequence. The contents of images and files are `bytes`. All other values are
+`str` or `bool`.
+
+Documents, their parts and notices can be pickled, for example to send them to another process. The text of `repr`
+shortens long lists and the contents of files.
+
+### Performance
+
+Reading a field copies its value, also images. In a loop, store large values such as `document.topics` in a variable.
+
+`from_bcf`, `to_bcf`, `notices`, `to_json` and `from_json` release the GIL, so other threads can run in the meantime.
+`edit`, `find_all` and `__replace__` do not. In `asyncio`, use a thread to avoid blocking the event loop:
+
+```python
+import asyncio
+
+
+async def read(data: bytes) -> bcf.Document:
+    return await asyncio.to_thread(bcf.Document.from_bcf, data)
+```
+
+## Rust
+
+The names are the same as in Python, and the types of the model are in the module `model`:
+
+| Rust | Python |
+| --- | --- |
+| struct | immutable class; the constructor takes keyword arguments |
+| enum with content: `Camera` | one class per variant, e.g. `Camera.Perspective`, with the content in `value` |
+| `Version::V2_1` | `str`, e.g. `"2.1"` |
+| `NoticeKind` | `str` with the name, e.g. `"not allowed"` |
+| `String` | `str` |
+| `Data` | `bytes` |
+| `Vec` | `tuple`; parameters take any sequence |
+| `Error` | `bcf.Error`, a `ValueError` |
+| `to_json` and `from_json` of the trait `Resource` | methods of the classes |
+
+Documents are mutable:
+
+```rust
+use std::error::Error;
+use std::fs;
+
+use bimrails_bcf::model::{Component, Topic};
+use bimrails_bcf::{Document, Resource, find_all};
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut document = Document::from_bcf(fs::read("clash.bcf")?)?;
+    document.edit(|topic: &mut Topic| {
+        topic.priority.get_or_insert_with(|| "Normal".to_owned());
+    });
+    for topic in &document.topics {
+        let components = find_all::<Component>(topic);
+        println!("{} objects: {}", components.len(), topic.to_json());
+    }
+    for notice in document.notices() {
+        println!("{notice}");
+    }
+    fs::write("copy.bcf", document.to_bcf()?)?;
+    Ok(())
+}
+```
+
+`edit` and `find_all` exist as methods of `Document` and as free functions, which also work on a part of a
+document. Where Python takes the content of a `Camera`, Rust needs the variant, e.g.
+`Camera::Perspective(camera)`. A `Vec<u8>` becomes `Data` with `into()`. `Data` is shared and not copied when a
+document is cloned.
+
+The [documentation of the crate](../crates/bimrails-bcf/src/lib.rs) contains an example that writes a topic. For the
+full Rust documentation, run `cargo doc --open -p bimrails-bcf` in the repository.

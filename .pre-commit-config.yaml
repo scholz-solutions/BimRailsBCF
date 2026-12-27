@@ -1,0 +1,150 @@
+default_install_hook_types: [pre-commit]
+
+repos:
+  # prek runs these with its built-in Rust implementations.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: check-added-large-files
+      - id: detect-private-key
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/rvben/rumdl-pre-commit
+    rev: v0.4.2
+    hooks:
+      - id: rumdl-check
+        args: [--fix]
+
+  - repo: https://github.com/tombi-toml/tombi-pre-commit
+    rev: v1.12.1
+    hooks:
+      - id: tombi-format
+      - id: tombi-lint
+
+  - repo: https://github.com/crate-ci/typos
+    rev: v1.53.0
+    hooks:
+      - id: typos
+
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-dependabot
+      # A form with a mistake is missing from the page for new issues.
+      - id: check-github-issue-config
+      - id: check-github-issue-forms
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint
+        # actionlint's built-in runner list lags new GitHub images.
+        args: [-ignore, 'label ".+" is unknown']
+
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.33.1
+    hooks:
+      - id: zizmor
+
+  # Tools that need the installed project or the pinned Rust toolchain.
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all
+        language: system
+        files: \.rs$
+        pass_filenames: false
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --workspace --all-targets --config 'build.warnings="deny"'
+        language: system
+        files: (\.rs|Cargo\.toml|Cargo\.lock)$
+        pass_filenames: false
+      # Each layer may only use the modules and types listed here, which are its own and
+      # those of the layers below; see docs/architecture.md. The expressions also look into
+      # `crate::{…}`, but only if it is on one line and has no inner braces. Otherwise they
+      # reject it.
+      - id: layers-base
+        name: the base modules only use each other
+        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules)\b)'
+        language: pygrep
+        # All other modules too, so that a new one is not left out.
+        files: ^crates/bimrails-bcf/src/(?!(archive|json|lib|model|notices|xml)[./]).+\.rs$
+      - id: layers-model
+        name: the model only uses the base
+        entry: '^(?!\s*//).*\b(crate|super::super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules|model)\b)'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/model(/.+)?\.rs$
+      - id: layers-notices
+        name: the notices only read the model
+        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules|model)\b)|&(\S+ )?mut dyn (Node|Part|Slot)'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/notices\.rs$
+      - id: layers-xml
+        name: the XML layer only uses the base
+        entry: '^(?!\s*//).*\b(crate|super::super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules)\b)'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/xml(/.+)?\.rs$
+      - id: layers-json
+        name: the JSON layer only uses the XML layer and the base
+        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules|xml)\b)'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/json\.rs$
+      - id: layers-archive
+        name: the archive only uses the XML layer, the model and the base
+        entry: '^(?!\s*//).*\b(crate|super::super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules|model|xml)\b)'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/archive(/.+)?\.rs$
+      - id: layers-roots
+        name: archive.rs, model.rs and xml.rs write `crate::`, which the other hooks check
+        entry: '^(?!\s*//).*\bsuper::'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/(archive|model|xml)\.rs$
+      - id: layers-methods
+        name: only archive.rs calls a method that another layer adds to the document
+        entry: '^(?!\s*//).*(\.(to_bcf|notices)\(|::from_bcf\()'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/(?!archive\.rs$).+\.rs$
+      - id: layers
+        name: only xml/tree.rs uses the XML parser
+        entry: quick_xml
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/(?!xml/tree\.rs$).+\.rs$
+      - id: layers-zip
+        name: only archive/container.rs uses the ZIP library
+        entry: '\bzip::'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/(?!archive/container\.rs$).+\.rs$
+      - id: layers-json-parser
+        name: only json.rs uses the JSON parser and Base64
+        entry: '\b(base64|serde_json)::'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/(?!json\.rs$).+\.rs$
+      # Regenerates the stubs and fails if they were out of date.
+      - id: stubs
+        name: Python stubs
+        entry: uv run --no-sync maturin generate-stubs -m bindings/python/Cargo.toml --features stubs --out bindings/python/python
+        language: system
+        files: (\.rs|Cargo\.toml|Cargo\.lock|_core\.pyi)$
+        pass_filenames: false
+      - id: ty
+        name: ty check
+        entry: uv run --no-sync ty check --project bindings/python --extra-search-path examples/family_house bindings/python examples
+        language: system
+        types_or: [python, pyi]
+        pass_filenames: false

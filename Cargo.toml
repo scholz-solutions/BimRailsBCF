@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["bindings/python", "crates/bimrails-bcf", "crates/bimrails-bcf-derive"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+readme = "README.md"
+repository = "https://github.com/scholz-solutions/BimRailsBCF"
+license = "MIT OR Apache-2.0"
+keywords = ["bcf", "bim", "buildingsmart", "ifc", "xml"]
+categories = ["encoding", "parser-implementations"]
+
+[workspace.dependencies]
+base64 = "0.23"
+bimrails-bcf = { path = "crates/bimrails-bcf", version = "0.1.0" }
+bimrails-bcf-derive = { path = "crates/bimrails-bcf-derive", version = "=0.1.0" }  # generates code that uses private items
+darling = "0.24"
+proc-macro2 = "1"
+pyo3 = "0.30.1"
+quick-xml = "0.43"
+quote = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+syn = "3"
+zip = { version = "9.0.5", default-features = false }
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+expect_used = "warn"
+pedantic = { level = "warn", priority = -1 }
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "deny"
+
+# Halves the size of the Python package.
+[profile.release]
+strip = "symbols"
+codegen-units = 1

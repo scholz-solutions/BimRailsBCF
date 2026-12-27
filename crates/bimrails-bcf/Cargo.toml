@@ -1,0 +1,22 @@
+[package]
+name = "bimrails-bcf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Read, edit and write BCF (BIM Collaboration Format), the buildingSMART format for issues in IFC models"
+readme.workspace = true
+repository.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[dependencies]
+base64.workspace = true
+bimrails-bcf-derive.workspace = true
+quick-xml = { workspace = true, features = ["encoding", "escape-html"] }
+serde_json.workspace = true
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+
+[lints]
+workspace = true
