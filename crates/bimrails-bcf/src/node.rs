@@ -4,8 +4,8 @@
 use std::any::Any;
 use std::fmt;
 
-use crate::Data;
 use crate::rules::{Holds, Member};
+use crate::{Data, DateTime, Number};
 
 /// A type of the model: a [`Document`](crate::Document) or a part of one.
 ///
@@ -36,8 +36,8 @@ pub(crate) trait Node: Any {
     fn is_blank(&self) -> bool {
         match self.leaf() {
             Some(Leaf::Text(text)) => text.trim_ascii().is_empty(),
-            Some(Leaf::Flag(_)) => false,
             Some(Leaf::Data(data)) => data.is_empty(),
+            Some(_) => false,
             None => {
                 let mut parts = self.parts().into_iter();
                 parts.all(|(_, slot)| filled(slot).is_empty())
@@ -47,9 +47,13 @@ pub(crate) trait Node: Any {
 }
 
 /// The content of a value that has no parts.
+#[derive(PartialEq, Eq, Hash)]
 pub(crate) enum Leaf<'a> {
     Text(&'a str),
     Flag(bool),
+    Integer(i32),
+    Number(Number),
+    DateTime(DateTime),
     Data(&'a Data),
 }
 
@@ -65,6 +69,24 @@ impl Node for bool {
     }
 }
 
+impl Node for i32 {
+    fn leaf(&self) -> Option<Leaf<'_>> {
+        Some(Leaf::Integer(*self))
+    }
+}
+
+impl Node for Number {
+    fn leaf(&self) -> Option<Leaf<'_>> {
+        Some(Leaf::Number(*self))
+    }
+}
+
+impl Node for DateTime {
+    fn leaf(&self) -> Option<Leaf<'_>> {
+        Some(Leaf::DateTime(*self))
+    }
+}
+
 impl Node for Data {
     fn leaf(&self) -> Option<Leaf<'_>> {
         Some(Leaf::Data(self))
@@ -76,6 +98,9 @@ pub(crate) trait Slot {
     fn values(&self) -> Vec<&dyn Node>;
 
     fn values_mut(&mut self) -> Vec<&mut dyn Node>;
+
+    /// Removes the values. A field that always has a value keeps it.
+    fn clear(&mut self) {}
 }
 
 /// The values of a field that are not empty, with their indices.
@@ -122,6 +147,10 @@ impl<T: Node> Slot for Option<T> {
     fn values_mut(&mut self) -> Vec<&mut dyn Node> {
         self.iter_mut().map(|it| it as &mut dyn Node).collect()
     }
+
+    fn clear(&mut self) {
+        *self = None;
+    }
 }
 
 impl<T: Node> Field for Vec<T> {
@@ -135,6 +164,10 @@ impl<T: Node> Slot for Vec<T> {
 
     fn values_mut(&mut self) -> Vec<&mut dyn Node> {
         self.iter_mut().map(|it| it as &mut dyn Node).collect()
+    }
+
+    fn clear(&mut self) {
+        self.clear();
     }
 }
 

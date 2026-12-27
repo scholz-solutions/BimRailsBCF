@@ -1,4 +1,4 @@
-"""Ways to write a BCF file that its schemas do not allow, but whose meaning is clear."""
+"""Ways to write a BCF file that its schemas do not allow."""
 
 import io
 import posixpath
@@ -6,15 +6,68 @@ import re
 import zipfile
 from typing import Any
 
+import xmlschema
 from bcf_documents import PLANS
 from bcf_rules import LISTS
-from bcf_xml import DATES, FLAGS, GUIDS, Files, is_blank, tidy, xml_files
+from bcf_xml import DATES, FLAGS, GUIDS, XML_SPACE, Files, is_blank, tidy, xml_files
 from hypothesis import strategies as st
 from lxml import etree
 
 
+def joined(*parts: list[str]) -> st.SearchStrategy[str]:
+    """One text of each list, one after another."""
+    return st.tuples(*map(st.sampled_from, parts)).map("".join)
+
+
+SIGN = ["", "+", "-"]
+DIGITS = ["", "0", "12"]
+# Texts for elements with these names. Many of them have no meaning.
+TEXTS = {
+    "Date": joined(
+        ["2026", "2024", "1900", "0001", "9999", "0000", "26"],
+        ["-02-28", "-02-29", "-12-31", "-11-31", "-13-01", "-1-1", ""],
+        ["T", "T", "T", " ", "t", ""],
+        ["09:30", "23:59", "24:00", "9:30", "09:60", ""],
+        [":00", ":59", ":60", ""],
+        ["", "", ".5", ".0", ".", ".1234567890", ".12345678é"],
+        ["", "Z", "+01:00", "+0100", "-14:00", "+14:01", "+01", "z", " "],
+    ),
+    "Index": joined(SIGN, ["", "7", "2147483647", "2147483648"], ["", ".", ".0", ".5"]),
+    "Height": joined(
+        SIGN, DIGITS, ["", ".", ","], DIGITS, ["", "", "e", "E"], SIGN, DIGITS
+    )
+    | st.sampled_from(["NaN", "INF", "-INF", "1e999", "0x1F", "1_0", "٣", " 1\n"]),
+    "IsExternal": st.sampled_from(["true", " True", "0", "1", "FALSE", "yes", "2", ""]),
+}
+TYPES = {
+    "Date": "dateTime",
+    "Index": "int",
+    "Height": "double",
+    "IsExternal": "boolean",
+}
+
+
+def meaning(name: str, text: str) -> str | None:
+    """The value in a text, or nothing if XML Schema does not know it even when tidy."""
+    own = text.strip(XML_SPACE)
+    if name == "Date":
+        own = own[:10] + (own[10:].upper().replace(" ", "T", 1) or "T00:00")
+        own = re.sub(r"(T.*[+-]\d\d)(\d\d)$", r"\1:\2", own)
+        own = re.sub(r"(T\d\d:\d\d)(Z|[+-].*)?$", r"\1:00\2", own)
+        # The digits after the ninth are lost.
+        own = re.sub(r"(\.\d{9})\d+", r"\1", own)
+        if own.startswith(("0000", "9999-12-31T24")):
+            return None
+    elif name == "Index":
+        own = re.sub(r"\.0*$", "", own)
+    elif name == "IsExternal":
+        own = own.lower()
+    types = xmlschema.XMLSchema10.builtin_types()
+    return tidy(name, own) if types[TYPES[name]].is_valid(own) else None
+
+
 class Writer:
-    """Writes files in other ways than the schemas ask for."""
+    """Writes files in other ways than the schemas ask for, with the same meaning."""
 
     def __init__(self, data: st.DataObject, files: Files, version: str) -> None:
         self.data = data

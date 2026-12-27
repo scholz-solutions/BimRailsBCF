@@ -45,6 +45,8 @@ pub trait Resource: Part + Read + Default {
     /// [`Extensions`](crate::model::Extensions). So are those that the API does not have in this
     /// object, e.g. the comments of a topic, which have an address of their own.
     ///
+    /// Numbers that are infinite or `NaN` become `null`, because JSON does not have them.
+    ///
     /// The JSON can have fields that a certain request does not know, e.g. the `guid` of a new
     /// topic, and lacks those that only a server knows, e.g. the `topic_guid` of a comment.
     #[must_use]
@@ -122,14 +124,16 @@ fn write(node: &dyn Node, bindings: &[Binding]) -> Map<String, Value> {
         if values.is_empty() && !binding.is_kept {
             continue;
         }
-        let is_number = (member.format.first()).is_some_and(|(_, format)| format.is_number());
         let mut fields = Map::new();
         let mut written = Vec::new();
         for (_, value) in values {
             written.push(match value.leaf() {
-                Some(Leaf::Text(text)) if is_number => number(text),
                 Some(Leaf::Text(text)) => text.into(),
                 Some(Leaf::Flag(flag)) => flag.into(),
+                Some(Leaf::Integer(number)) => number.into(),
+                // JSON has no infinite numbers. They become `null`.
+                Some(Leaf::Number(number)) => number.get().into(),
+                Some(Leaf::DateTime(date)) => date.to_string().into(),
                 Some(Leaf::Data(data)) => {
                     if let (Some(key), Some(own)) = (last.strip_suffix(DATA), image_type(data)) {
                         fields.insert(format!("{key}{TYPE}"), own.into());
@@ -166,15 +170,4 @@ fn insert(object: &mut Map<String, Value>, keys: &[&str], fields: Map<String, Va
     };
     insert(&mut inner, below, fields);
     object.insert((*key).to_owned(), inner.into());
-}
-
-/// The number in a text, or the text if it is none.
-fn number(text: &str) -> Value {
-    let text = text.trim();
-    if let Ok(number) = text.parse::<i64>() {
-        return number.into();
-    }
-    let number = text.parse::<f64>().ok();
-    let number = number.and_then(serde_json::Number::from_f64);
-    number.map_or_else(|| text.into(), Value::from)
 }

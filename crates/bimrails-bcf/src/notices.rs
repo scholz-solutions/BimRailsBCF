@@ -7,12 +7,11 @@ use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::Data;
-use crate::Version;
 use crate::format::{Format, image_type, is_guid, wrong_char};
 use crate::model::{ArchiveFile, Bitmap, Comment, Document, Topic, Viewpoint};
 use crate::node::{Leaf, Node, Path, filled, present};
 use crate::rules::{self, Clause, Cx, Member, holds};
+use crate::{Data, Number, Version};
 
 /// Something in a document that a person should look at.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -23,17 +22,18 @@ pub struct Notice {
     pub kind: NoticeKind,
     /// Whether [`Document::to_bcf`] fails because of it.
     pub prevents_writing: bool,
-    /// The notice for a person, e.g. `must be a number such as 12.5`.
+    /// The notice for a person, e.g. `must be greater than 0`.
     pub text: String,
 }
 
-/// The kinds of a [`Notice`].
+/// The kinds of a [`Notice`]. The last three are for changes by [`Document::convert`], all others
+/// come from [`Document::notices`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum NoticeKind {
     /// The version of BCF requires the field.
     Missing,
-    /// The value is not written as it has to be, e.g. a date as `31.12.2026`.
+    /// The value is not as it has to be, e.g. a color such as `red`.
     Malformed,
     /// The version of BCF does not allow the value here.
     NotAllowed,
@@ -41,6 +41,12 @@ pub enum NoticeKind {
     Repeated,
     /// The value refers to a part that the document does not have.
     Unresolved,
+    /// The new version does not have the field, so the value was left out.
+    LeftOut,
+    /// The new version needs another value for the same meaning.
+    Replaced,
+    /// The new version needs a value where the old one has none.
+    Added,
 }
 
 impl NoticeKind {
@@ -53,6 +59,9 @@ impl NoticeKind {
             Self::NotAllowed => "not allowed",
             Self::Repeated => "repeated",
             Self::Unresolved => "unresolved",
+            Self::LeftOut => "left out",
+            Self::Replaced => "replaced",
+            Self::Added => "added",
         }
     }
 }
@@ -137,6 +146,7 @@ impl Search<'_> {
                     let path = &path.of_value(member, number);
                     match value.leaf() {
                         Some(Leaf::Text(text)) => self.text(text, member, path, cx),
+                        Some(Leaf::Number(number)) => self.number(number, member, path, cx),
                         Some(_) => {}
                         None => self.node(value, path),
                     }
@@ -161,6 +171,16 @@ impl Search<'_> {
             let text = format!("must be {}", format.name());
             self.add(path, NoticeKind::Malformed, true, text);
         }
+    }
+
+    fn number(&mut self, number: Number, member: &Member, path: &Path<'_>, cx: &Cx<'_>) {
+        let range = rules::value(member.range, cx);
+        let text = match range {
+            Some(range) if !range.contains(number.get()) => format!("must be {}", range.name()),
+            _ if !number.get().is_finite() => "must be a finite number".to_owned(),
+            _ => return,
+        };
+        self.add(path, NoticeKind::Malformed, true, text);
     }
 
     fn image(&mut self, image: Option<&Data>, path: &Path<'_>) {

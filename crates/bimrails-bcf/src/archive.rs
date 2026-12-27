@@ -34,9 +34,13 @@ impl Document {
     /// In BCF 2.0, comments have a status and a verbal status. Those of the most recent comment
     /// become the type and the status of the topic if it has neither. All others are lost.
     ///
-    /// Texts are kept as they are, even if BCF does not allow them. Only GUIDs, dates, colors and
-    /// integers get the form that BCF asks for if their meaning is clear, e.g. a GUID in upper
-    /// case, and white space around numbers, GUIDs and dates is left out. What should be `true` or `false` counts as missing if it is anything else.
+    /// Texts are kept as they are, even if BCF does not allow them. Only GUIDs and colors get the
+    /// form that BCF asks for if their meaning is clear, e.g. a GUID in upper case.
+    ///
+    /// Numbers, dates and truth values that cannot be read as such count as missing. A date can
+    /// also be written in some ways that XML does not know: with a space instead of the `T`,
+    /// without a colon in the time zone, or without seconds or the whole time, which is then
+    /// midnight.
     ///
     /// Files that BCF has no field for are kept in [`files`](Self::files) and
     /// [`Topic::files`](crate::model::Topic::files). If an XML file names a file that the archive

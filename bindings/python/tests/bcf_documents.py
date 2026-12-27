@@ -65,7 +65,14 @@ IMAGES = st.builds(
 OTHERS = ["models/walls.ifc", "readme.txt", "Documents/plan.pdf", "ä/b c.txt"]
 INSIDE = ["part.ifc", "sub/a.png", "extra.png", "snapshot.png", "bitmap.jpg"]
 # Files that a topic refers to, by their paths in the archive, and an address.
-PLANS = ["plan 1.pdf", "docs/grün.pdf", "Documents/a.PDF", "notes.txt"]
+FOLDER = "Documents/0B9C2F5E-3D0F-4C57-A6D5-6A2A3A5F8C11"
+PLANS = [
+    "plan 1.pdf",
+    "docs/grün.pdf",
+    "Documents/a.PDF",
+    f"{FOLDER}/a.pdf",
+    f"{FOLDER}/b.pdf",
+]
 ADDRESSES = ["https://a.example/b?c=d&e", "../missing.pdf", "urn:ä b"]
 
 

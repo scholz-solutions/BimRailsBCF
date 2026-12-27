@@ -1,6 +1,6 @@
 use super::tree::Element;
 use crate::rules::Member;
-use crate::{Data, Version};
+use crate::{Data, DateTime, Number, Version};
 
 /// Where the values of a field, or of a variant of a choice, are located.
 pub(crate) struct Binding {
@@ -32,6 +32,12 @@ pub(crate) trait Bindings {
 impl Bindings for String {}
 
 impl Bindings for bool {}
+
+impl Bindings for i32 {}
+
+impl Bindings for Number {}
+
+impl Bindings for DateTime {}
 
 impl Bindings for Data {}
 

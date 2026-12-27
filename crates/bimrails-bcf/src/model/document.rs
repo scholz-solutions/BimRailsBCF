@@ -7,8 +7,8 @@ use crate::node::{self, Part};
 /// The content of a BCF file: topics about the models of a project.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Bcf)]
 pub struct Document {
-    /// The version of BCF that the document is written in. To convert a document, change it;
-    /// [`notices`](Self::notices) then says what the other version does not allow or needs.
+    /// The version of BCF that the document is written in. Use [`convert`](Self::convert) to
+    /// change it.
     #[bcf(path = "Version/@VersionId", json = "")]
     pub version: Version,
     /// The project that the topics belong to.

@@ -5,6 +5,7 @@ import io
 import posixpath
 import re
 import zipfile
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypeAlias
 
 from bcf_schema import FILES
@@ -21,9 +22,9 @@ XML_SPACE = " \t\r\n"
 
 GUIDS = {"Guid", "DocumentGuid"}
 DATES = {"CreationDate", "Date", "DueDate", "ModifiedDate"}
+NUMBERS = {"X", "Y", "Z", "Height", "ViewToWorldScale", "FieldOfView", "AspectRatio"}
 # White space around these has no meaning.
-SPACED = {"AspectRatio", "FieldOfView", "Height", "Index", "ViewToWorldScale"}
-SPACED |= {"X", "Y", "Z", "IfcGuid", "IfcProject", "IfcSpatialStructureElement"}
+SPACED = {"IfcGuid", "IfcProject", "IfcSpatialStructureElement"}
 FLAGS = {"DefaultVisibility", "IsExternal", "OpeningsVisible", "Selected"}
 FLAGS |= {"SpaceBoundariesVisible", "SpacesVisible", "Visible", "isExternal"}
 
@@ -73,8 +74,29 @@ def resolve(folder: str, reference: str) -> str:
     return posixpath.normpath(posixpath.join(folder, reference)).lstrip("/")
 
 
+def date_time(text: str) -> tuple[datetime, str]:
+    """The value of a date and time, and the digits of its fraction."""
+    found = re.fullmatch(r"([^.Z+]+?)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?", text)
+    assert found
+    date, fraction, zone = found.groups()
+    # The time 24:00:00 is the start of the next day.
+    is_end = date.endswith("T24:00:00")
+    value = datetime.fromisoformat(date.replace("T24:", "T00:") + (zone or ""))
+    return value + timedelta(days=is_end), (fraction or "").rstrip("0")
+
+
+def moment(text: str) -> tuple[timedelta, str]:
+    """The time in UTC, for sorting. BCF says that this is also the missing time zone."""
+    value, fraction = date_time(text)
+    value = value if value.tzinfo else value.replace(tzinfo=UTC)
+    return value - datetime(1970, 1, 1, tzinfo=UTC), fraction
+
+
 def tidy(name: str, text: str) -> str:
-    """The value of an attribute or element in the form that BCF asks for."""
+    """The value of an attribute or element in the form that BCF asks for.
+
+    Numbers and dates have the same text if they have the same value.
+    """
     own = text.strip()
     if name in GUIDS:
         part = "([0-9a-f]{4})"
@@ -84,14 +106,18 @@ def tidy(name: str, text: str) -> str:
     if name in DATES:
         own = own.replace(" ", "T", 1)
         own = re.sub(r"(T.*[+-]\d\d)(\d\d)$", r"\1:\2", own)
-        return re.sub(r"(T\d\d:\d\d)(Z|[+-].*)?$", r"\1:00\2", own)
+        own = re.sub(r"(T\d\d:\d\d)(Z|[+-].*)?$", r"\1:00\2", own)
+        value, fraction = date_time(own)
+        return f"{value.isoformat()} {fraction}"
     if name == "Index":
-        return re.sub(r"\.0*$", "", own)
+        return str(int(re.sub(r"\.0*$", "", own)))
+    if name in NUMBERS:
+        return str(float(own) + 0.0)
     if name == "@Color":
         return own.lstrip("#").upper()
     if name in FLAGS:
-        return {"1": "true", "0": "false"}.get(own, own.lower())
-    return own if name in SPACED else text
+        own = {"1": "true", "0": "false"}.get(own, own.lower())
+    return own if name in FLAGS | SPACED else text
 
 
 def is_blank(text: str | None) -> bool:
@@ -165,15 +191,17 @@ def _upgrade_status(markup: etree._Element) -> None:
     """The type and status of a topic, which BCF 2.0 also has in the comments.
 
     Its documentation says that those of the most recent comment count for a topic with
-    neither. The library compares the texts of the dates and trims the two values, and
-    so does this function.
+    neither. The library trims the two values, and so does this function.
     """
     comments = markup.findall("Comment")
     topic = markup.find("Topic")
     assert topic is not None
     names = {"Status": "TopicType", "VerbalStatus": "TopicStatus"}
     if comments and not any(topic.get(it, "").strip() for it in names.values()):
-        last = max(reversed(comments), key=lambda it: it.findtext("Date") or "")
+        last = max(
+            reversed(comments),
+            key=lambda it: moment((it.findtext("Date") or "").strip()),
+        )
         for name, own in names.items():
             if is_blank(topic.get(own)):
                 topic.set(own, (last.findtext(name) or "").strip())

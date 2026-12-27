@@ -4,7 +4,8 @@ use std::fmt;
 /// e.g. `topics[0].title: missing`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
-    /// The path of a field, or the name of a file in the archive, with the line if it is known.
+    /// The path of a field, the name of a file in the archive, with the line if it is known, or
+    /// the text that cannot be read.
     place: String,
     reason: String,
 }

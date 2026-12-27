@@ -1,6 +1,7 @@
 """A document is worked on until it is ready. README.md explains each test."""
 
 import copy
+import datetime as datetime_module
 import pickle
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,7 @@ import bimrails_bcf
 import pytest
 from bcf_documents import TEXT, VERSIONS, documents, pack
 from bcf_drafts import drafts, right
-from bcf_rules import FIELDS, fields
+from bcf_rules import FIELDS, VALUES, fields
 from bcf_schema import Schemas
 from bimrails_bcf import (
     ArchiveFile,
@@ -35,7 +36,7 @@ def _parts(value: Any) -> Iterator[Any]:
     if isinstance(value, tuple):
         for it in value:
             yield from _parts(it)
-    elif value is not None and not isinstance(value, str | bytes | bool):
+    elif value is not None and not isinstance(value, VALUES):
         for field in fields(type(value)):
             yield from _parts(getattr(value, field))
         yield value
@@ -45,7 +46,7 @@ def _rebuilt(value: Any, kind: type, change: Callable[[Any], Any]) -> Any:
     """The part with all changes, made from the inside out."""
     if isinstance(value, tuple):
         return tuple(_rebuilt(it, kind, change) for it in value)
-    if value is None or isinstance(value, str | bytes | bool):
+    if value is None or isinstance(value, VALUES):
         return value
     parts = {it: getattr(value, it) for it in fields(type(value))}
     same = type(value)(**{it: _rebuilt(own, kind, change) for it, own in parts.items()})
@@ -103,8 +104,10 @@ def _is_text(kind: type, field: str) -> bool:
 def test_documents_behave_like_values(schemas: Schemas, data: st.DataObject):
     version = data.draw(st.sampled_from(VERSIONS))
     archive = pack(data.draw(documents(schemas, version)))
-    document = Document.from_bcf(archive)
-    twin = Document.from_bcf(archive)
+    # A `datetime` has fewer digits than a file can have, so new objects are made first.
+    document, twin = (
+        _rebuilt(Document.from_bcf(archive), Document, lambda it: it) for _ in range(2)
+    )
     assert (document, hash(document)) == (twin, hash(twin))
 
     parts = [
@@ -130,7 +133,7 @@ def test_documents_behave_like_values(schemas: Schemas, data: st.DataObject):
     # Long lists and data are abbreviated.
     is_short = " values>" in text or " bytes>" in text
     if not is_short:
-        assert eval(text, vars(bimrails_bcf)) == value
+        assert eval(text, vars(bimrails_bcf) | {"datetime": datetime_module}) == value
     event(f"abbreviated: {is_short}")
 
     field = data.draw(st.sampled_from([*own]))

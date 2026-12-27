@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use crate::format::Format;
+use crate::DateTime;
 use crate::xml::tree::Element;
 
 /// The names that BCF 2.0 gives single elements, with those of BCF 2.1. BCF 3.0 uses the first
@@ -19,7 +19,8 @@ const NAMES: [(&str, &str); 3] = [
 /// Changes the elements of a topic.
 pub(super) fn upgrade_topic(markup: &mut Element) {
     let comments = markup.children.iter().filter(|it| it.is("Comment"));
-    let last = comments.max_by_key(|it| it.text_of("Date").map(|date| Format::DateTime.tidy(date)));
+    let date = |it: &&Element| it.text_of("Date")?.parse::<DateTime>().ok();
+    let last = comments.max_by_key(|it| date(it).map(DateTime::timestamp_nanos));
     // The documentation of BCF 2.0: without a type and a status, a topic has those of the most
     // recent comment.
     let text = |name| last.and_then(|it| it.text_of(name)).map(str::to_owned);

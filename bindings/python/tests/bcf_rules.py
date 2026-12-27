@@ -11,10 +11,12 @@ import inspect
 import math
 import re
 import unicodedata
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 from bcf_schema import Schemas
-from bcf_xml import EXTENSIONS, XS, Files, is_blank, tidy
+from bcf_xml import EXTENSIONS, NUMBERS, XS, Files, is_blank, tidy
 from bimrails_bcf import (
     BimSnippet,
     Bitmap,
@@ -106,9 +108,6 @@ LINKS = {"related_topics", "viewpoint_guid"}
 NAMES = {"viewpoint_guid": "Viewpoint"}
 HINTS = ["spaces_visible", "space_boundaries_visible", "openings_visible"]
 
-# The schemas also allow `NaN` and `INF`, which no place in a model can have.
-NUMBERS = {"X", "Y", "Z", "Height", "ViewToWorldScale", "FieldOfView", "AspectRatio"}
-NUMBER = r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?"
 # In these, the schemas of BCF 2.1 allow a comma by mistake.
 CODES = {"@Color", "@IfcGuid", "@IfcProject", "@IfcSpatialStructureElement"}
 GUID = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -122,9 +121,13 @@ def fields(kind: type) -> list[str]:
     return [*inspect.signature(kind).parameters]
 
 
+# The types of the values that are no parts of the model.
+VALUES = str | bytes | bool | int | float | datetime
+
+
 def is_empty(value: Any) -> bool:
     """Whether a value says nothing, so that it is missing in a file."""
-    if value is None or isinstance(value, bool):
+    if value is None or isinstance(value, bool | int | float | datetime):
         return value is None
     if isinstance(value, str):
         return is_blank(value)
@@ -137,11 +140,42 @@ def is_empty(value: Any) -> bool:
     return all(is_empty(getattr(value, it)) for it in fields(type(value)))
 
 
+def walk(value: Any, path: str = "") -> Iterator[tuple[str, Any, str, Any]]:
+    """The parts in a part of a document, each with its path, field and value."""
+    for field in fields(type(value)):
+        own = getattr(value, field)
+        inner = f"{path}.{field}".removeprefix(".")
+        if isinstance(own, Camera):
+            own = own.value
+        is_list = isinstance(own, tuple)
+        for number, it in enumerate(own if is_list else (own,)):
+            place = f"{inner}[{number}]" if is_list else inner
+            yield place, value, field, it
+            if not isinstance(it, VALUES | None):
+                yield from walk(it, place)
+
+
 def image_type(data: bytes) -> str | None:
     """The type of an image by its first bytes. BCF only allows these two."""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
     return "jpg" if data.startswith(b"\xff\xd8\xff") else None
+
+
+def text_of(value: str | bool | float | datetime) -> str:
+    """The text of a value in XML."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, datetime):
+        offset = value.utcoffset()
+        # XML has no seconds in the difference to UTC.
+        is_whole = offset is None or offset.total_seconds() % 60 == 0
+        text = (value if is_whole else value.astimezone(UTC)).isoformat()
+        text = re.sub(r"(\.\d+?)0+(?=[+-]|$)", r"\1", text)
+        return text.replace("+00:00", "Z")
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value).upper().replace("NAN", "NaN")
+    return str(value).lower()
 
 
 def place_of(path: str) -> str:
@@ -240,16 +274,18 @@ class Rules:
 
     def _set(self, node: etree._Element, name: str, value: Any, path: str) -> None:
         """Sets the text of an element, or an attribute if the name starts with `@`."""
-        text = value if isinstance(value, str) else str(value).lower()
+        text = text_of(value)
         try:
             etree.Element("a").text = text
         except ValueError:  # XML does not allow one of the characters
             self.values.add(path)
             text = "?"
-        text = tidy(name if name == "@Color" else name.removeprefix("@"), text)
+        if isinstance(value, str):
+            text = tidy(name if name == "@Color" else name.removeprefix("@"), text)
+        # The schemas also allow `NaN` and `INF`, which no place in a model can have.
         is_number = name in NUMBERS and (self.is_new or name != "AspectRatio")
-        is_right = re.fullmatch(NUMBER, text, re.ASCII) and math.isfinite(float(text))
-        if (name in CODES and "," in text) or (is_number and not is_right):
+        is_finite = not is_number or math.isfinite(value)
+        if (name in CODES and "," in text) or not is_finite:
             self.values.add(path)
         if name.startswith("@"):
             node.set(name[1:], text)
@@ -280,7 +316,7 @@ class Rules:
             if is_empty(it):
                 continue
             place = inner if number is None else f"{inner}[{number}]"
-            is_text = isinstance(it, str | bool)
+            is_text = isinstance(it, str | bool | int | float | datetime)
             node = self._node(above, names, path)
             if field in LINKS:
                 self._set(node, "@Guid", it, place)

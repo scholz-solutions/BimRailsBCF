@@ -53,6 +53,9 @@ pub(crate) fn write(
                     child.text = format.map_or_else(|| text.to_owned(), |it| it.tidy(text));
                 }
                 Some(Leaf::Flag(flag)) => child.text = flag.to_string(),
+                Some(Leaf::Integer(number)) => child.text = number.to_string(),
+                Some(Leaf::Number(number)) => child.text = number.to_string(),
+                Some(Leaf::DateTime(date)) => child.text = date.to_string(),
                 Some(Leaf::Data(data)) => child.data = Some(data.clone()),
                 None => write(value, binding.inner, &mut child, version),
             }

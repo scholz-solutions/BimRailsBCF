@@ -35,12 +35,15 @@ The derive macro `Bcf` turns the annotations into two tables with one entry per 
 
 | Table | Content | Used by |
 | --- | --- | --- |
-| `rules::Member` | what the field means: its name, when it is required or forbidden, how its text has to look | `notices`, `node`, `xml`, `json` |
+| `rules::Member` | what the field means: its name, when it is required or forbidden, how its text has to look, which numbers are allowed | `notices`, `convert`, `compare`, `node`, `xml`, `json` |
 | `xml::binding::Binding` | where the field is in both versions of the XML and in the JSON; it refers to the `Member` | `xml`, `json` |
 
-The code that reads, writes and checks contains no list of the fields. The exceptions are the rules that
-compare several parts of a document, in `notices`, and the elements that the archive needs to
-[put its files together](#one-tree-for-all-files).
+The code contains no list of the fields. The exceptions are:
+
+- the rules that compare several parts of a document, in `notices`
+- the values with another meaning in each version, in `convert`
+- the fields of the parts that are merged [field by field](#merging-two-documents), in `merge`
+- the elements that the archive needs to [put its files together](#one-tree-for-all-files)
 
 A type and its annotations have three forms:
 
@@ -62,7 +65,8 @@ The derive crate explains the annotations at the place that reads them:
 **Add a field or a type:** put it at the place that the schemas demand, with its comment and annotations: the
 order of the fields is the order in the XML. Where the two versions or the wrapping elements need another order,
 `FIRST` in [`xml/write.rs`](../crates/bimrails-bcf/src/xml/write.rs) lists the elements that come first. Reading,
-writing, JSON, `edit`, `notices` and the Python class follow from the annotations. Run `just stubs`, and update:
+writing, JSON, `edit`, `notices`, `convert`, `compare` and the Python class follow from the annotations. `merge` names
+the fields of some types, and the compiler complains if one is missing there. Run `just stubs`, and update:
 
 - the [diagram](model/README.md) and the [structure](bcf/structure.md)
 - the example, which has to use every type
@@ -75,6 +79,7 @@ writing, JSON, `edit`, `notices` and the Python class follow from the annotation
   for elements that the schema requires but that can be empty: `notices` reports them, and they do not prevent writing.
 - If it is about the form of a text, use `format`. A new form is a variant of `Format` with its check
   and its name. `tidy` can bring a text into this form, but only if it can have no other meaning.
+- If it is about which numbers are allowed, use `range`, which works in the same way with the variants of `Range`.
 - If it compares several parts of a document, or looks into a file, it needs code in `notices`. This is the case for
   repeated GUIDs, references, the paths of additional files and the type of an image.
 
@@ -94,26 +99,35 @@ Each module has one reason to change:
 | --- | --- | --- |
 | `model` | the types with their annotations | the content of BCF |
 | `rules` | evaluates the conditions of the annotations | the syntax of the conditions |
-| `format` | checks and corrects how a text or number has to look | the data types of BCF |
+| `format` | checks and corrects how a text has to look, and checks which numbers are allowed | the rules of BCF for texts and numbers |
+| `number`, `date_time` | the types for numbers and dates | how numbers and dates are written |
 | `node` | finds and changes values at any depth | what callers need for editing |
 | `data` | the content of a file, shared between copies | how large contents are stored |
 | `error` | the only error type | how errors are reported |
 | `notices` | finds what is missing or wrong in a document | what people should be told |
+| `convert` | changes a document to another version | the differences between the versions |
+| `compare` | finds what is different between two documents | when two parts count as the same |
+| `merge` | puts two documents together | which of two values counts |
 | `xml` | trees of elements: parses and writes them, and turns them into the model and back with the tables of the derive macro | XML and what programs make of it |
 | `json` | the JSON of the BCF API | JSON and the API |
 | `archive` | the ZIP archive, its files and their names, BCF 2.0 and `extensions.xsd` | the files of an archive |
 
-`archive` and `notices` build on `model`, and all modules on `rules`, `format`, `node`, `data` and `error`, never the
-other way round. `archive` and `json` use `xml`, which does not know the model. The `layers` hooks in
+All modules build on `rules`, `format`, `node`, `data`, `number`, `date_time` and `error`, never the other way round.
+`archive`, `notices`, `convert`, `compare` and `merge` build on `model` and work on it, not on XML or JSON. `archive` and
+`json` use `xml`, which does not know the model. The `layers` hooks in
 `.pre-commit-config.yaml` check this. The code generated by the derive macro is the only connection from the
 model to `xml` and `json`.
 
-Two of these relations are less obvious:
+Some of these relations are less obvious:
 
 - **`json` uses `xml`.** JSON is read into the same tree of elements, so that one function reads both forms into the
   model. Writing is separate, because XML has an order and empty elements, and JSON has types for numbers and lists.
 - **`archive` uses `notices`**, but only through the method of `Document`, because `to_bcf` refuses a document that
   would not be valid.
+- **`convert` uses `notices`** only for the type `Notice`, with which it reports its changes. It does not check the
+  document.
+- **`merge` uses `compare`** to find the parts that belong together and to describe the conflicts, so both functions have
+  the same idea of what the same part is.
 
 Code that changes for the same reason belongs together, however long the file gets. Split a module or
 type when its parts change for different reasons, not because of its size:
@@ -132,8 +146,8 @@ type when its parts change for different reasons, not because of its size:
 The library does not contain the XSD of BCF. It has three separate steps around the central model:
 
 1. `from_bcf` reads into the model. It accepts elements in any order and in the form of any version, ignores unknown
-   ones and keeps values that BCF does not allow, because a program can only help to correct a file that it can
-   open. It does not repair XML: the errors of `quick-xml` are passed on with the line.
+   ones and keeps texts and numbers that BCF does not allow, because a program can only help to correct a file that it
+   can open. It does not repair XML: the errors of `quick-xml` are passed on with the line.
 2. `notices` compares the model with the rules of its version. What the writer corrects anyway, such as a GUID in upper
    case, is no notice. It stores no result, so nothing has to be updated when the document changes. `Notice` is
    the only type for hints. If there is no result at all, that is an `Error`.
@@ -148,9 +162,8 @@ the model.
 The library makes no decision about the content for the user. It does not invent a missing date and does not limit an
 angle. The [guide](guide.md#repair-a-document) shows how a program can do it.
 
-Only the tests and the example use the official schemas, to prove that the written files are valid. They download them,
-because their [licence](https://github.com/buildingSMART/BCF-XML/blob/release_3_0/LICENSE) does not fit that of this
-repository.
+Only the tests use the official schemas, to prove that the written files are valid. They download them, because their
+[licence](https://github.com/buildingSMART/BCF-XML/blob/release_3_0/LICENSE) does not fit that of this repository.
 
 ### One tree for all files
 
@@ -173,11 +186,61 @@ that of the other one.
 Some values of BCF 2.0 have [no place in the model](guide.md#what-gets-lost). BCF 1.0 is not
 supported. Its files have no `bcf.version` and are read as if they were BCF 2.1.
 
-### Texts instead of numbers and dates
+### Types for numbers and dates
 
-Numbers, dates and GUIDs are `String`, exactly as in the file. A type such as `f64` could not hold a wrong value, and
-it would change others: `1.50` becomes `1.5`. Only where a text has exactly one meaning does `format` change its form,
-e.g. a GUID in upper case.
+Programs calculate with coordinates and sort by dates, so these are not texts in the model. A number, a date or a truth
+value that cannot be read as such counts as missing. `notices` then reports it if the field is required, but cannot say
+what was in the file.
+
+| In the schema | In the model | Why |
+| --- | --- | --- |
+| `xs:double` | `Number` | It is an `f64`, as the schemas define it. The type of its own is there because an `f64` has neither `Eq` nor `Hash`, which all types of the model have. |
+| `xs:int` | `i32` | It has the same limits. |
+| `xs:dateTime` | `DateTime` | see below |
+
+The standard library of Rust has no type for a date with a time zone. A type from another crate would be part of the
+public interface, so each major version of that crate would be a breaking change of this library. `DateTime` is small,
+because it only reads and writes texts and tells which time is earlier. It keeps what files contain: some have no time
+zone, and some have seven digits after the second. The time zone is not converted to UTC, so that a file that is read
+and written keeps its dates.
+
+A type can change the form of a value but, apart from digits that do not fit, not its meaning: `1.50` becomes `1.5`.
+GUIDs and colors are texts, whose form `format` only changes if they have exactly one meaning, e.g. a GUID in upper case.
+
+### Converting to another version
+
+The model is the same for all versions, so a conversion has little to do:
+
+1. Rewrite what has another meaning in the other version. These are only the angle and the aspect ratio of a camera, and
+   the default of the visibility.
+2. Leave out the fields that the annotation `forbidden` does not allow in this version, and give texts the form of the
+   annotation `format`.
+3. Set `version`. The writer then takes the names and places of the elements from the other paths of the annotations.
+
+The first two steps return a `Notice` for each change that a person should know about. What the version requires is left
+to `notices`, because only the caller can say, for example, which type a topic has. The aspect ratio 1.0 is the only value
+that is made up: the documentation of BCF 3.0 prescribes it.
+
+### Merging two documents
+
+`merge` takes two documents, and not the one that both come from, because a program often gets a file without knowing from
+which one it was made. This has two consequences:
+
+- A part that only one document has is kept. It could also have been deleted in the other one.
+- If a field has different values, both could have been changed. The later change of the topic or comment counts, and the
+  other value is returned as a conflict.
+
+Topics, comments, the project and the extensions are merged field by field. Everything else is taken as a whole from one
+of the documents, because half of one camera with half of another one would show a view that nobody has made. A viewpoint
+must not change after others have seen it, so the one of the document on which `merge` is called counts. If a program has
+converted a copy to BCF 2.1 and back, this also keeps the original camera.
+
+A document of BCF 2.1 has no GUID in the file unless its folder is named by one. `archive` then derives it from the path
+and the content. The same plan in two files becomes one document when they are merged, and two different plans with the
+same name stay two.
+
+A conflict has the type `Difference`, like the result of `compare`: from the value that was left out to the one that
+counts.
 
 ### No connection to a server
 
@@ -195,8 +258,8 @@ nobody.
 
 The library does not depend on Python. In `bindings/python`:
 
-- `build.rs` reads the source code of the library. It generates a Python class for each type of the model and for a
-  notice, and the module that contains them. The value lists are `str`.
+- `build.rs` reads the source code of the library. It generates a Python class for each type of the model, for a notice
+  and for a difference, and the module that contains them. The value lists are `str`.
 - `src/bridge.rs` converts values between Rust and Python.
 - `python/bimrails_bcf/__init__.py` contains the exception `Error`, and `edit` and `find_all` with their types.
 - `src/document.rs` wraps the methods of a document. `src/functions.rs` wraps the free functions.

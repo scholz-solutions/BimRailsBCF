@@ -1,6 +1,7 @@
 use bimrails_bcf_derive::Bcf;
 
 use super::{ArchiveFile, Viewpoint};
+use crate::DateTime;
 
 /// One issue about the models of a project, e.g. a clash, a question or a request.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Bcf)]
@@ -28,27 +29,27 @@ pub struct Topic {
     #[bcf(path = "Topic/Priority")]
     pub priority: Option<String>,
     /// Number for sorting the topics.
-    #[bcf(path = "Topic/Index", format = "integer")]
-    pub index: Option<String>,
+    #[bcf(path = "Topic/Index")]
+    pub index: Option<i32>,
     /// Labels for grouping topics, e.g. `Architecture`.
     #[bcf(path = "2.1: Topic/Labels | Topic/Labels/Label")]
     pub labels: Vec<String>,
     /// When the topic was created, e.g. `2026-12-31T09:30:00+01:00`. Without a time zone, it is
     /// UTC.
-    #[bcf(path = "Topic/CreationDate", format = "date_time", required)]
-    pub creation_date: Option<String>,
+    #[bcf(path = "Topic/CreationDate", required)]
+    pub creation_date: Option<DateTime>,
     /// Who created the topic, usually an email address.
     #[bcf(path = "Topic/CreationAuthor", required, blank = "2.1")]
     pub creation_author: Option<String>,
     /// When the topic was changed for the last time.
-    #[bcf(path = "Topic/ModifiedDate", format = "date_time")]
-    pub modified_date: Option<String>,
+    #[bcf(path = "Topic/ModifiedDate")]
+    pub modified_date: Option<DateTime>,
     /// Who changed it.
     #[bcf(path = "Topic/ModifiedAuthor")]
     pub modified_author: Option<String>,
     /// Until when the topic has to be resolved.
-    #[bcf(path = "Topic/DueDate", format = "date_time")]
-    pub due_date: Option<String>,
+    #[bcf(path = "Topic/DueDate")]
+    pub due_date: Option<DateTime>,
     /// Who has to resolve it, usually an email address.
     #[bcf(path = "Topic/AssignedTo")]
     pub assigned_to: Option<String>,
@@ -123,8 +124,8 @@ pub struct ModelFile {
     #[bcf(path = "Filename")]
     pub filename: Option<String>,
     /// When the file was made.
-    #[bcf(path = "Date", format = "date_time")]
-    pub date: Option<String>,
+    #[bcf(path = "Date")]
+    pub date: Option<DateTime>,
     /// Address of the file, or its path in the archive, starting in the folder of the topic.
     #[bcf(path = "Reference")]
     pub reference: Option<String>,
@@ -161,8 +162,8 @@ pub struct Comment {
     #[bcf(path = "@Guid", format = "guid", required)]
     pub guid: Option<String>,
     /// When it was written, e.g. `2026-12-31T09:30:00+01:00`. Without a time zone, it is UTC.
-    #[bcf(path = "Date", format = "date_time", required)]
-    pub date: Option<String>,
+    #[bcf(path = "Date", required)]
+    pub date: Option<DateTime>,
     /// Who wrote it, usually an email address.
     #[bcf(path = "Author", required, blank = "2.1")]
     pub author: Option<String>,
@@ -173,8 +174,8 @@ pub struct Comment {
     #[bcf(path = "Viewpoint/@Guid", format = "guid")]
     pub viewpoint_guid: Option<String>,
     /// When the comment was changed for the last time.
-    #[bcf(path = "ModifiedDate", format = "date_time")]
-    pub modified_date: Option<String>,
+    #[bcf(path = "ModifiedDate")]
+    pub modified_date: Option<DateTime>,
     /// Who changed it.
     #[bcf(path = "ModifiedAuthor")]
     pub modified_author: Option<String>,

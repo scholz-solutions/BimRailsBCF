@@ -38,7 +38,7 @@
 //!         guid: Some("0b9c2f5e-3d0f-4c57-a6d5-6a2a3a5f8c11".to_owned()),
 //!         topic_type: Some("Clash".to_owned()),
 //!         title: Some("Duct runs through a beam".to_owned()),
-//!         creation_date: Some("2026-12-31T09:30:00+01:00".to_owned()),
+//!         creation_date: Some("2026-12-31T09:30:00+01:00".parse()?),
 //!         creation_author: Some("anna@example.com".to_owned()),
 //!         viewpoints: vec![viewpoint],
 //!         ..Topic::default()
@@ -57,19 +57,27 @@
 // Which module does what: see `docs/architecture.md`.
 
 mod archive;
+mod compare;
+mod convert;
 mod data;
+mod date_time;
 mod error;
 mod format;
 mod json;
+mod merge;
 pub mod model;
 mod node;
 mod notices;
+mod number;
 mod rules;
 mod xml;
 
+pub use compare::{Difference, DifferenceKind};
 pub use data::Data;
+pub use date_time::DateTime;
 pub use error::Error;
 pub use json::Resource;
 pub use model::{Document, Version};
 pub use node::{Part, edit, find_all};
 pub use notices::{Notice, NoticeKind};
+pub use number::Number;

@@ -4,16 +4,18 @@ import base64
 import copy
 import io
 import json
+import math
 import re
 import zipfile
+from datetime import datetime
 from typing import Any
 
 import pytest
 from bcf_documents import VERSIONS, documents, pack, to_bytes
 from bcf_drafts import right
-from bcf_rules import FIELDS, HINTS, fields, image_type, is_empty
+from bcf_rules import FIELDS, HINTS, VALUES, fields, image_type, is_empty, text_of, walk
 from bcf_schema import Schemas
-from bcf_variants import Writer
+from bcf_variants import TEXTS, Writer, meaning
 from bcf_xml import (
     EXTENSIONS,
     XSI,
@@ -21,6 +23,7 @@ from bcf_xml import (
     contents,
     is_blank,
     raw_files,
+    tidy,
     unpack,
     upgrade,
     xml_files,
@@ -35,17 +38,29 @@ from bimrails_bcf import (
     Error,
     Extensions,
     ModelFile,
+    OrthogonalCamera,
+    PerspectiveCamera,
     Project,
     Topic,
     Viewpoint,
+    Visibility,
+    edit,
     find_all,
 )
 from hypothesis import given, note
 from hypothesis import strategies as st
 from lxml import etree
 
+GUID = "0b9c2f5e-3d0f-4c57-a6d5-6a2a3a5f8c11"
 versions = pytest.mark.parametrize("version", VERSIONS)
 
+# The fields that one version has or needs and the other does not.
+ONLY_NEW = {(Topic, "server_assigned_id"), (DocumentFile, "description")}
+ONLY_NEW |= {(OrthogonalCamera, "aspect_ratio"), (PerspectiveCamera, "aspect_ratio")}
+NEEDED = {
+    "2.1": {"field_of_view", "filename"},
+    "3.0": {"topic_type", "topic_status", "guid", "camera", "filename", "color"},
+}
 # What is an error inside of an element.
 WRONG_XML = [
     "&unknown;",
@@ -143,6 +158,47 @@ def test_other_ways_to_write_a_file_are_accepted(
     assert Document.from_bcf(archive) == known
 
 
+@given(data=st.data())
+def test_values_without_a_meaning_count_as_missing(data: st.DataObject):
+    texts = {it: data.draw(TEXTS[it]) for it in TEXTS}
+    file = etree.Element("File", IsExternal=texts["IsExternal"])
+    etree.SubElement(file, "Date").text = texts["Date"]
+    markup = etree.Element("Markup")
+    etree.SubElement(etree.SubElement(markup, "Header"), "Files").append(file)
+    topic = etree.SubElement(markup, "Topic", Guid=GUID)
+    etree.SubElement(topic, "Title").text = "a"
+    etree.SubElement(topic, "Index").text = texts["Index"]
+    views = etree.SubElement(topic, "Viewpoints")
+    view = etree.SubElement(views, "ViewPoint", Guid=GUID)
+    etree.SubElement(view, "Viewpoint").text = "a.bcfv"
+    root = etree.Element("VisualizationInfo", Guid=GUID)
+    bitmap = etree.SubElement(etree.SubElement(root, "Bitmaps"), "Bitmap")
+    etree.SubElement(bitmap, "Height").text = texts["Height"]
+    version = etree.Element("Version", VersionId="3.0")
+    folder = {"markup.bcf": markup, "a.bcfv": root}
+    files = {f"{GUID}/{name}": it for name, it in folder.items()}
+    document = Document.from_bcf(pack({"bcf.version": version} | files))
+
+    found = {it: None for it in TEXTS} | {
+        path.rpartition(".")[2].title().replace("_", ""): text_of(value)
+        for path, _, field, value in walk(document)
+        if field in {"date", "index", "height", "is_external"} and value is not None
+    }
+    note(found)
+    for name, text in texts.items():
+        own = found[name]
+        # A `datetime` has six digits after the point, and `repr` has all of the file.
+        assert (None if own is None else _short(tidy(name, own))) == (
+            None if meaning(name, text) is None else _short(meaning(name, text) or "")
+        ), text
+
+
+def _short(text: str) -> str:
+    """The text of a date with only the digits that Python knows."""
+    date, _, fraction = text.partition(" ")
+    return f"{date} {fraction[:6]}".strip()
+
+
 def _damaged(data: st.DataObject, source: bytes, new: list[bytes]) -> bytes:
     start = data.draw(st.integers(0, len(source) - 1))
     end = start + data.draw(st.integers(0, 20))
@@ -199,6 +255,64 @@ def test_a_damaged_file_does_no_harm(
     assert Document.from_bcf(written).to_bcf() == written
 
 
+@given(document=right())
+def test_a_file_can_be_converted(schemas: Schemas, document: Document):
+    assert document.convert(document.version) == (document, ())
+    version: Any = "2.1" if document.version == "3.0" else "3.0"
+    converted, changes = document.convert(version)
+    assert converted.version == version
+    note(changes)
+    old = {path: (part, field, own) for path, part, field, own in walk(document)}
+    new = {path: own for path, _, _, own in walk(converted)}
+    assert {*old} == {*new}
+    expected = set()
+    for path, (part, field, own) in old.items():
+        if path == "version" or not isinstance(own, VALUES | None):
+            continue
+        is_camera = isinstance(part, OrthogonalCamera | PerspectiveCamera)
+        if (type(part), field) in ONLY_NEW and version == "2.1":
+            assert new[path] is None
+            expected |= set() if is_empty(own) else {(path, "left out")}
+        elif is_camera and field == "aspect_ratio":
+            # The documentation of BCF 3.0 prescribes this value.
+            assert new[path] == 1
+            expected.add((path, "added"))
+        elif field == "field_of_view" and version == "2.1" and new[path] != own:
+            # The angle is that between the left and the right end of the same picture.
+            height = 2 * math.tan(math.radians(own) / 2)
+            width = 2 * math.tan(math.radians(new[path]) / 2)
+            # As angles, because a ratio can be too small or too large for the calculation.
+            ratios = math.atan(width / height), math.atan(part.aspect_ratio)
+            assert math.isclose(*ratios, abs_tol=1e-9)
+            expected.add((path, "replaced"))
+        elif (type(part), field) == (DocumentFile, "filename") and version == "2.1":
+            # It becomes the name of a file.
+            assert new[path] == own.strip()
+            expected |= {(path, "replaced")} if new[path] != own else set()
+        elif field == "default_visibility" and version == "2.1":
+            # Only BCF 3.0 says what applies without a value.
+            assert new[path] == bool(own)
+        else:
+            assert (type(new[path]), new[path]) == (type(own), own)
+        is_square = field == "field_of_view" and part.aspect_ratio in {1, None}
+        assert not is_square or new[path] == own
+    assert {(it.path, it.kind) for it in changes} == expected
+
+    wrong = {it.path for it in converted.notices() if it.prevents_writing}
+    assert {it.rpartition(".")[2] for it in wrong} <= NEEDED[version]
+    if not wrong:
+        written = Document.from_bcf(converted.to_bcf())
+        assert written.compare(converted) == ()
+        _written(written, schemas)
+    if version == "3.0":
+        back = edit(converted.convert("2.1")[0], Visibility, _explicit)
+        assert back == edit(document, Visibility, _explicit)
+
+
+def _explicit(value: Visibility) -> Visibility:
+    return value.__replace__(default_visibility=bool(value.default_visibility))
+
+
 # The parts that the API exchanges, with the names of their schemas.
 RESOURCES: dict[type, str] = {
     Comment: "Collaboration/Comment/comment_GET.json",
@@ -225,8 +339,6 @@ OPTIONAL = {
     Project: {".name"},
     Topic: {".server_assigned_id", ".bim_snippet.is_external"},
 }
-NUMBERS = {"x", "y", "z", "height", "index", "field_of_view", "view_to_world_scale"}
-NUMBERS |= {"aspect_ratio"}
 # The objects of the API that some fields are in.
 INSIDE = dict.fromkeys(["selection", "visibility", "coloring"], "components")
 INSIDE |= dict.fromkeys(HINTS, "view_setup_hints")
@@ -236,7 +348,9 @@ def _as_json(value: Any) -> Any:
     """What the JSON of a part of a document should contain."""
     if isinstance(value, tuple):
         return [_as_json(it) for it in value if not is_empty(it)]
-    if isinstance(value, str | bool):
+    if isinstance(value, datetime):
+        return text_of(value)
+    if isinstance(value, str | bool | int | float):
         return value
     result: dict[str, Any] = {}
     for field in fields(type(value)):
@@ -260,7 +374,7 @@ def _as_json(value: Any) -> Any:
             result[f"{kind}_camera"] = _as_json(own.value)
         else:
             inner = result.setdefault(INSIDE[field], {}) if field in INSIDE else result
-            inner[field] = float(own) if field in NUMBERS else _as_json(own)
+            inner[field] = _as_json(own)
     return result
 
 

@@ -14,6 +14,8 @@ It can:
 - find and change topics, comments, viewpoints and their parts at any depth
 - write files that are valid by the schemas of BCF
 - list what is missing or wrong in a document
+- convert documents between BCF 2.1 and 3.0
+- compare two documents, and merge the copies of several people
 - read and write the [JSON of the BCF API](https://github.com/scholz-solutions/BimRailsBCF/blob/main/docs/guide.md#exchange-topics-with-a-server),
   with which programs talk to a BCF server
 
@@ -41,6 +43,7 @@ This example reports a clash to a colleague and writes the file:
 
 ```python
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 import bimrails_bcf as bcf
@@ -50,7 +53,7 @@ clash = bcf.Topic(
     title="Duct runs through a beam",
     topic_type="Clash",
     topic_status="Open",
-    creation_date="2026-12-01T09:30:00+01:00",
+    creation_date=datetime.now(UTC),
     creation_author="anna@example.com",
     assigned_to="ben@example.com",
 )

@@ -1,12 +1,12 @@
 //! Converts the values of the model to Python and back.
 
-use bimrails_bcf::{Data, Part, edit, find_all};
+use bimrails_bcf::{Data, DateTime, Number, Part, edit, find_all};
 use pyo3::IntoPyObjectExt;
 use pyo3::conversion::FromPyObjectOwned;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
-use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDateTime, PyDict, PyString, PyTuple, PyTzInfo};
 
 // It is defined in Python, because the stubs would not contain an exception from here.
 pyo3::import_exception!(bimrails_bcf, Error);
@@ -40,6 +40,77 @@ impl Bridge for bool {
 
     fn from_python(value: Self) -> Self {
         value
+    }
+}
+
+impl Bridge for i32 {
+    type Object = Self;
+
+    fn to_python(self) -> Self {
+        self
+    }
+
+    fn from_python(value: Self) -> Self {
+        value
+    }
+}
+
+impl Bridge for Number {
+    type Object = f64;
+
+    fn to_python(self) -> f64 {
+        self.get()
+    }
+
+    fn from_python(value: f64) -> Self {
+        value.into()
+    }
+}
+
+impl Bridge for DateTime {
+    type Object = Moment;
+
+    fn to_python(self) -> Moment {
+        Moment(self)
+    }
+
+    fn from_python(value: Moment) -> Self {
+        value.0
+    }
+}
+
+/// A date and time, which is a `datetime` in Python.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Moment(DateTime);
+
+impl<'py> IntoPyObject<'py> for Moment {
+    type Target = PyDateTime;
+    type Output = Bound<'py, PyDateTime>;
+    type Error = PyErr;
+    #[cfg(feature = "stubs")]
+    const OUTPUT_TYPE: pyo3::inspect::PyStaticExpr = <PyDateTime as pyo3::PyTypeInfo>::TYPE_HINT;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
+        let class = py.get_type::<PyDateTime>();
+        let object = class.call_method1("fromisoformat", (self.0.to_string(),))?;
+        object.cast_into().map_err(Into::into)
+    }
+}
+
+impl FromPyObject<'_, '_> for Moment {
+    type Error = PyErr;
+    #[cfg(feature = "stubs")]
+    const INPUT_TYPE: pyo3::inspect::PyStaticExpr = <PyDateTime as pyo3::PyTypeInfo>::TYPE_HINT;
+
+    fn extract(object: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        let own = object.cast::<PyDateTime>()?;
+        let text = |own: &Bound<'_, PyAny>| own.call_method0("isoformat")?.extract::<String>();
+        if let Ok(date) = text(&own)?.parse() {
+            return Ok(Self(date));
+        }
+        // Its time zone has seconds or is more than 14 hours from UTC, which XML does not allow.
+        let utc = own.call_method1("astimezone", (PyTzInfo::utc(object.py())?,))?;
+        text(&utc)?.parse().map(Self).map_err(error)
     }
 }
 
