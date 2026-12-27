@@ -91,6 +91,8 @@ impl PyDocument {
     ///   It is calculated from the aspect ratio.
     /// - A camera from BCF 2.1 gets the aspect ratio 1.0, as the documentation of BCF 3.0
     ///   prescribes.
+    /// - The name of a document loses the white space around it in BCF 2.1, where it is the name
+    ///   of a file in the archive.
     ///
     /// Some content is only written differently in the other version. This is not reported. It
     /// includes a missing `default_visibility`, which means `false` in BCF 3.0 and nothing in BCF

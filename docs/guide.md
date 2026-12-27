@@ -339,6 +339,7 @@ are [notices](#see-what-is-missing-or-wrong) of these kinds:
 | --- | --- | --- |
 | `left out` | 2.1 | `aspect_ratio`, `server_assigned_id` and the `description` of a `DocumentFile`, which BCF 2.1 does not have |
 | `replaced` | 2.1 | `field_of_view`: the angle is the vertical one in BCF 3.0 and the horizontal one in BCF 2.1, and is calculated from the `aspect_ratio` |
+| `replaced` | 2.1 | `filename` of a `DocumentFile`: BCF 2.1 uses it as the name of a file in the archive, without white space around it |
 | `added` | 3.0 | `aspect_ratio`: the documentation of BCF 3.0 [prescribes](https://github.com/buildingSMART/BCF-XML/blob/release_3_0/Documentation/README.md#implementation-notes) 1.0 for old cameras |
 
 What the other version only writes in another way, such as the `extensions`, is not listed. Converting back does not

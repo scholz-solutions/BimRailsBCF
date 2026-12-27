@@ -1,14 +1,16 @@
 //! Conversion to another version of BCF.
 //!
-//! [`fit`] leaves out what the version does not have, by the annotations of the model. The only
-//! values with another meaning in each version are those of the cameras and the default of the
-//! visibility.
+//! [`fit`] leaves out what the version does not have, and gives texts the form that it asks for, by
+//! the annotations of the model. The only values with another meaning in each version are those of
+//! the cameras and the default of the visibility.
+
+use std::any::Any;
 
 use crate::Number;
 use crate::model::{Camera, Document, OrthogonalCamera, PerspectiveCamera, Version};
 use crate::node::{Node, Path, filled, present};
 use crate::notices::{Notice, NoticeKind};
-use crate::rules::{Cx, holds};
+use crate::rules::{Cx, holds, value};
 
 /// The aspect ratio of a camera from BCF 2.1, by the documentation of BCF 3.0.
 const ASPECT_RATIO: f64 = 1.0;
@@ -22,6 +24,8 @@ impl Document {
     ///   It is calculated from the aspect ratio.
     /// - A camera from BCF 2.1 gets the aspect ratio 1.0, as the documentation of BCF 3.0
     ///   prescribes.
+    /// - The name of a document loses the white space around it in BCF 2.1, where it is the name
+    ///   of a file in the archive.
     ///
     /// Some content is only written differently in the other version. This is not reported. It
     /// includes a missing `default_visibility`, which means `false` in BCF 3.0 and nothing in BCF
@@ -53,7 +57,8 @@ impl Document {
     /// ```
     pub fn convert(&mut self, version: Version) -> Vec<Notice> {
         let mut changes = Vec::new();
-        let is_new = self.version != version;
+        let old = self.version;
+        let is_new = old != version;
         for (number, topic) in self.topics.iter_mut().enumerate() {
             let path = &Path::Field(&Path::Document, "topics");
             let path = &Path::Number(path, number);
@@ -83,7 +88,7 @@ impl Document {
             }
         }
         self.version = version;
-        fit(self, &Path::Document, version, &mut changes);
+        fit(self, &Path::Document, (old, version), &mut changes);
         changes
     }
 }
@@ -123,8 +128,15 @@ fn horizontal(camera: &PerspectiveCamera) -> Option<(Number, Number)> {
     Some((old, (half.atan().to_degrees() * 2.0).into()))
 }
 
-/// Leaves out the values that the version does not have.
-fn fit(node: &mut dyn Node, path: &Path<'_>, version: Version, changes: &mut Vec<Notice>) {
+/// Leaves out the values that the new one of two versions does not have, and gives texts the form
+/// that it asks for.
+fn fit(
+    node: &mut dyn Node,
+    path: &Path<'_>,
+    versions: (Version, Version),
+    changes: &mut Vec<Notice>,
+) {
+    let (old, version) = versions;
     let fields = present(node);
     let cx = &Cx {
         version,
@@ -145,8 +157,29 @@ fn fit(node: &mut dyn Node, path: &Path<'_>, version: Version, changes: &mut Vec
             }
             continue;
         }
+        let before = value(
+            member.format,
+            &Cx {
+                version: old,
+                ..*cx
+            },
+        );
+        let format = value(member.format, cx);
         for (number, value) in slot.values_mut().into_iter().enumerate() {
-            fit(value, &path.of_value(member, number), version, changes);
+            let path = &path.of_value(member, number);
+            fit(value, path, versions, changes);
+            let value: &mut dyn Any = value;
+            if let (Some(format), Some(text)) = (format, value.downcast_mut::<String>()) {
+                // What the old version writes in another form too is no change.
+                let own = before.map_or_else(|| text.clone(), |it| it.tidy(text));
+                let new = format.tidy(&own);
+                if new != own {
+                    let reason = format!("the form that BCF {version} asks for");
+                    let reason = format!("`{new}` instead of `{own}`, {reason}");
+                    changes.push(change(path, NoticeKind::Replaced, reason));
+                    *text = new;
+                }
+            }
         }
     }
 }

@@ -214,7 +214,8 @@ The model is the same for all versions, so a conversion has little to do:
 
 1. Rewrite what has another meaning in the other version. These are only the angle and the aspect ratio of a camera, and
    the default of the visibility.
-2. Leave out the fields that the annotation `forbidden` does not allow in this version.
+2. Leave out the fields that the annotation `forbidden` does not allow in this version, and give texts the form of the
+   annotation `format`.
 3. Set `version`. The writer then takes the names and places of the elements from the other paths of the annotations.
 
 The first two steps return a `Notice` for each change that a person should know about. What the version requires is left

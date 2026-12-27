@@ -285,6 +285,10 @@ def test_a_file_can_be_converted(schemas: Schemas, document: Document):
             ratios = math.atan(width / height), math.atan(part.aspect_ratio)
             assert math.isclose(*ratios, abs_tol=1e-9)
             expected.add((path, "replaced"))
+        elif (type(part), field) == (DocumentFile, "filename") and version == "2.1":
+            # It becomes the name of a file.
+            assert new[path] == own.strip()
+            expected |= {(path, "replaced")} if new[path] != own else set()
         elif field == "default_visibility" and version == "2.1":
             # Only BCF 3.0 says what applies without a value.
             assert new[path] == bool(own)

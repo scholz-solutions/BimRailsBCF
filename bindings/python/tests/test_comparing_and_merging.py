@@ -67,7 +67,8 @@ def _names(values: Any, others: Any) -> list[object]:
     names: list[object] = []
     for value in values:
         name = _identity(value)
-        if identities[name] > 1:
+        # Parts with a GUID or path have a tuple.
+        if isinstance(name, tuple) and identities[name] > 1:
             content = repr(_filled(value))
             counts[content, True] += 1
             if counts[content, True] <= contents[content]:
