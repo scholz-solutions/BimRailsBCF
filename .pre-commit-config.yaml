@@ -81,33 +81,48 @@ repos:
       # reject it.
       - id: layers-base
         name: the base modules only use each other
-        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules)\b)'
+        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules)\b)'
         language: pygrep
         # All other modules too, so that a new one is not left out.
-        files: ^crates/bimrails-bcf/src/(?!(archive|json|lib|model|notices|xml)[./]).+\.rs$
+        files: ^crates/bimrails-bcf/src/(?!(archive|compare|convert|json|lib|merge|model|notices|xml)[./]).+\.rs$
       - id: layers-model
         name: the model only uses the base
-        entry: '^(?!\s*//).*\b(crate|super::super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules|model)\b)'
+        entry: '^(?!\s*//).*\b(crate|super::super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|model)\b)'
         language: pygrep
         files: ^crates/bimrails-bcf/src/model(/.+)?\.rs$
       - id: layers-notices
         name: the notices only read the model
-        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules|model)\b)|&(\S+ )?mut dyn (Node|Part|Slot)'
+        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|model)\b)|&(\S+ )?mut dyn (Node|Part|Slot)'
         language: pygrep
         files: ^crates/bimrails-bcf/src/notices\.rs$
+      - id: layers-compare
+        name: comparing only uses the model and the base
+        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|model)\b)'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/compare\.rs$
+      - id: layers-merge
+        name: merging only uses the comparison, the model and the base
+        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|model|compare)\b)'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/merge\.rs$
+      - id: layers-convert
+        name: the conversion only uses the notices, the model and the base
+        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|model|notices)\b)'
+        language: pygrep
+        files: ^crates/bimrails-bcf/src/convert\.rs$
       - id: layers-xml
         name: the XML layer only uses the base
-        entry: '^(?!\s*//).*\b(crate|super::super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules)\b)'
+        entry: '^(?!\s*//).*\b(crate|super::super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules)\b)'
         language: pygrep
         files: ^crates/bimrails-bcf/src/xml(/.+)?\.rs$
       - id: layers-json
         name: the JSON layer only uses the XML layer and the base
-        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules|xml)\b)'
+        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|xml)\b)'
         language: pygrep
         files: ^crates/bimrails-bcf/src/json\.rs$
       - id: layers-archive
         name: the archive only uses the XML layer, the model and the base
-        entry: '^(?!\s*//).*\b(crate|super::super)::(\{(.*, )?)?(?!\{|(Data|Error|Version|data|error|format|node|rules|model|xml)\b)'
+        entry: '^(?!\s*//).*\b(crate|super::super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|model|xml)\b)'
         language: pygrep
         files: ^crates/bimrails-bcf/src/archive(/.+)?\.rs$
       - id: layers-roots

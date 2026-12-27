@@ -4,10 +4,9 @@
 //! type and one place for all versions of BCF, and the images and documents of an archive are in
 //! the fields that they belong to.
 //!
-//! What a version does not allow is kept as it was read, and
-//! [`Document::notices`](crate::Document::notices) finds it. That is why required data is
-//! `Option`, and why numbers and dates are `String`. The types and statuses of topics are texts,
-//! because each project has its own.
+//! Texts and numbers that a version does not allow are kept as they were read, and
+//! [`Document::notices`](crate::Document::notices) finds them. Required data is `Option`,
+//! because it can be missing. The types and statuses of topics are texts, because each project has its own.
 
 // The crate `bimrails-bcf-derive` explains the `bcf` annotations.
 

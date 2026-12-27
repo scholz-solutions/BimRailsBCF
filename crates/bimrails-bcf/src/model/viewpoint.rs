@@ -1,6 +1,6 @@
 use bimrails_bcf_derive::Bcf;
 
-use crate::Data;
+use crate::{Data, Number};
 
 /// A view of the models: the camera, what is visible, and a picture.
 ///
@@ -16,8 +16,8 @@ pub struct Viewpoint {
     #[bcf(path = "Snapshot", json = "snapshot/snapshot_data")]
     pub snapshot: Option<Data>,
     /// Number for sorting the viewpoints of a topic.
-    #[bcf(path = "Index", format = "integer")]
-    pub index: Option<String>,
+    #[bcf(path = "Index")]
+    pub index: Option<i32>,
     /// The components that are selected or highlighted.
     #[bcf(
         path = "VisualizationInfo/Components/Selection/Component",
@@ -134,16 +134,16 @@ pub struct OrthogonalCamera {
     #[bcf(path = "CameraUpVector", required)]
     pub camera_up_vector: Option<Direction>,
     /// The height of the view in metres.
-    #[bcf(path = "ViewToWorldScale", format = "number", required)]
-    pub view_to_world_scale: Option<String>,
+    #[bcf(path = "ViewToWorldScale", required)]
+    pub view_to_world_scale: Option<Number>,
     /// The width of the view divided by its height.
     #[bcf(
         path = "AspectRatio",
-        format = "positive",
+        range = "positive",
         required = "3.0",
         forbidden = "2.1"
     )]
-    pub aspect_ratio: Option<String>,
+    pub aspect_ratio: Option<Number>,
 }
 
 /// A camera like the human eye, for which distant objects are smaller.
@@ -160,44 +160,44 @@ pub struct PerspectiveCamera {
     pub camera_up_vector: Option<Direction>,
     /// The angle of the view in degrees: the vertical one in BCF 3.0, and the horizontal one in
     /// BCF 2.1, which only allows 45 to 60.
-    #[bcf(path = "FieldOfView", format = "2.1: narrow_angle | angle", required)]
-    pub field_of_view: Option<String>,
+    #[bcf(path = "FieldOfView", range = "2.1: narrow_angle | angle", required)]
+    pub field_of_view: Option<Number>,
     /// The width of the view divided by its height.
     #[bcf(
         path = "AspectRatio",
-        format = "positive",
+        range = "positive",
         required = "3.0",
         forbidden = "2.1"
     )]
-    pub aspect_ratio: Option<String>,
+    pub aspect_ratio: Option<Number>,
 }
 
 /// A point in the coordinates of the model, in metres.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Bcf)]
 pub struct Point {
     /// The first coordinate.
-    #[bcf(path = "X", format = "number", required)]
-    pub x: Option<String>,
+    #[bcf(path = "X", required)]
+    pub x: Option<Number>,
     /// The second coordinate.
-    #[bcf(path = "Y", format = "number", required)]
-    pub y: Option<String>,
+    #[bcf(path = "Y", required)]
+    pub y: Option<Number>,
     /// The third coordinate, the height.
-    #[bcf(path = "Z", format = "number", required)]
-    pub z: Option<String>,
+    #[bcf(path = "Z", required)]
+    pub z: Option<Number>,
 }
 
 /// A direction in the coordinates of the model.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Bcf)]
 pub struct Direction {
     /// The first coordinate.
-    #[bcf(path = "X", format = "number", required)]
-    pub x: Option<String>,
+    #[bcf(path = "X", required)]
+    pub x: Option<Number>,
     /// The second coordinate.
-    #[bcf(path = "Y", format = "number", required)]
-    pub y: Option<String>,
+    #[bcf(path = "Y", required)]
+    pub y: Option<Number>,
     /// The third coordinate, the height.
-    #[bcf(path = "Z", format = "number", required)]
-    pub z: Option<String>,
+    #[bcf(path = "Z", required)]
+    pub z: Option<Number>,
 }
 
 /// A line in the model.
@@ -238,6 +238,6 @@ pub struct Bitmap {
     #[bcf(path = "Up", required)]
     pub up: Option<Direction>,
     /// The height of the image in the model, in metres.
-    #[bcf(path = "Height", format = "number", required)]
-    pub height: Option<String>,
+    #[bcf(path = "Height", required)]
+    pub height: Option<Number>,
 }

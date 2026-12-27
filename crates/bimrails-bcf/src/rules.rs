@@ -2,7 +2,7 @@
 //! conditions under which a rule applies.
 
 use crate::Version;
-use crate::format::Format;
+use crate::format::{Format, Range};
 
 /// What conditions are checked against: the place of a value in the document.
 #[derive(Clone, Copy)]
@@ -54,6 +54,7 @@ pub(crate) struct Member {
     /// Where an empty element is written if there is no value.
     pub(crate) blank: Cond,
     pub(crate) format: Valued<Format>,
+    pub(crate) range: Valued<Range>,
 }
 
 /// How many values a member holds.

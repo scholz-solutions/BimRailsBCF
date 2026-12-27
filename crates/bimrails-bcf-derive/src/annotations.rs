@@ -40,8 +40,10 @@ pub(crate) struct Field {
     required: Option<Override<String>>,
     /// Condition under which an empty element is written if there is no value.
     blank: Option<String>,
-    /// How the text has to look, e.g. `date`: a variant of `crate::format::Format`.
+    /// How the text has to look, e.g. `guid`: a variant of `crate::format::Format`.
     format: Option<String>,
+    /// Which numbers are allowed, e.g. `positive`: a variant of `crate::format::Range`.
+    range: Option<String>,
 }
 
 /// The annotations of a variant.
@@ -116,13 +118,20 @@ impl Field {
             Some(Override::Explicit(text)) => Cond::parse(text, names)?,
             None => Cond::default(),
         };
-        let format = valued(self.format.as_deref(), names, |text| {
+        let variant = |text: &str| {
             let words = text.split('_').map(|word| {
                 let (first, rest) = word.split_at_checked(1).unwrap_or_default();
                 first.to_uppercase() + rest
             });
-            let name = format_ident!("{}", words.collect::<String>(), span = span);
+            format_ident!("{}", words.collect::<String>(), span = span)
+        };
+        let format = valued(self.format.as_deref(), names, |text| {
+            let name = variant(text);
             Ok(quote!(crate::format::Format::#name))
+        })?;
+        let range = valued(self.range.as_deref(), names, |text| {
+            let name = variant(text);
+            Ok(quote!(crate::format::Range::#name))
         })?;
         Ok(quote!(crate::rules::Member {
             name: #name,
@@ -131,6 +140,7 @@ impl Field {
             required: #required,
             blank: #blank,
             format: #format,
+            range: #range,
         }))
     }
 }
@@ -156,6 +166,7 @@ impl Variant {
             required: &[],
             blank: &[],
             format: &[],
+            range: &[],
         });
         let binding = binding(path, json, &quote!(#ty)).map_err(|it| error(&it))?;
         Ok(Entry { member, binding })

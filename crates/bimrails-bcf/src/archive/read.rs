@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::container::{Files, inside, parent, resolve};
 use super::{bitmaps, children, extensions, legacy, viewpoints};
@@ -30,7 +30,7 @@ pub(super) fn read(data: &[u8]) -> Result<Document, Error> {
         root: Element::default(),
         files,
         folder,
-        documents: HashSet::new(),
+        documents: HashMap::new(),
         left: MAX_ELEMENTS,
     };
     archive.version(version.as_deref())?;
@@ -56,8 +56,8 @@ struct Archive {
     files: Files,
     /// The folder with the file `bcf.version`.
     folder: String,
-    /// The paths of the files of BCF 2.1 that have become documents, in lower case.
-    documents: HashSet<String>,
+    /// The GUIDs of the documents by the paths of their files, in lower case.
+    documents: HashMap<String, String>,
     /// How many more elements and attributes the XML files may have.
     left: usize,
 }
@@ -128,6 +128,8 @@ impl Archive {
             let content = self.files.get(&format!("{folder}/{guid}"));
             let guid = Format::Guid.tidy(guid);
             let content = content.or_else(|| self.files.get(&format!("{folder}/{guid}")));
+            let path = format!("{folder}/{guid}").to_lowercase();
+            self.documents.insert(path, guid.clone());
             guids.insert(guid);
             document.children.extend(content.map(content_of));
         }
@@ -138,12 +140,17 @@ impl Archive {
             if is_guid(&guid) {
                 // A folder can have several files, but a GUID only belongs to one of them.
                 let is_new = guids.insert(guid.clone());
-                let guid = if is_new { guid } else { guid_of(&path) };
+                let content = self.files.get(&path);
+                let guid = if is_new {
+                    guid
+                } else {
+                    self.guid_of(&path, content.as_ref())
+                };
+                self.documents.insert(path.to_lowercase(), guid.clone());
                 // Only BCF 3.0 requires a name.
                 let has_name = own.contains('/') || self.version == Version::V3_0;
                 let name = own.rsplit('/').next().filter(|_| has_name);
                 let name = name.unwrap_or_default().to_owned();
-                let content = self.files.get(&path);
                 list.children.push(document_of(&guid, &name, content));
             }
         }
@@ -214,21 +221,34 @@ impl Archive {
     /// The GUID of the document with the file at `path`, which is added to the documents if it is
     /// not one of them yet.
     fn document(&mut self, path: &str) -> String {
-        let folder = parent(path);
-        let guid = folder.rsplit('/').next().unwrap_or(folder).to_lowercase();
-        if parent(folder).to_lowercase() == self.path("Documents").to_lowercase() && is_guid(&guid)
-        {
-            return guid;
+        if let Some(guid) = self.documents.get(&path.to_lowercase()) {
+            return guid.clone();
         }
-        let own = inside(&self.folder, path).unwrap_or(path);
-        let guid = guid_of(&own.to_lowercase());
-        if self.documents.insert(path.to_lowercase()) {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            let document = document_of(&guid, name, self.files.get(path));
-            let documents = self.root.descend(&["DocumentInfo", "Documents"]);
-            documents.children.push(document);
-        }
+        let content = self.files.get(path);
+        let guid = self.guid_of(path, content.as_ref());
+        self.documents.insert(path.to_lowercase(), guid.clone());
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let document = document_of(&guid, name, content);
+        let documents = self.root.descend(&["DocumentInfo", "Documents"]);
+        documents.children.push(document);
         guid
+    }
+
+    /// A GUID for a document that has none. It is always the same for the same path and content,
+    /// so that the same document in two archives is recognised, and others are not mixed up.
+    fn guid_of(&self, path: &str, content: Option<&Data>) -> String {
+        let path = inside(&self.folder, path).unwrap_or(path).to_lowercase();
+        let content = content.map_or(&[][..], |content| content);
+        // The algorithm is FNV-1a. No path contains a zero.
+        let bytes = path.bytes().chain([0]).chain(content.iter().copied());
+        let hash = bytes.fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d, |hash, byte| {
+            (hash ^ u128::from(byte)).wrapping_mul(0x0100_0000_0000_0000_0000_013b)
+        });
+        // The digits for version 8 of a GUID, which is for any algorithm.
+        let mut digits = format!("{hash:032x}");
+        digits.replace_range(12..13, "8");
+        digits.replace_range(16..17, "8");
+        Format::Guid.tidy(&digits)
     }
 
     /// Keeps the files that not only references to documents lead to, but also those to models
@@ -253,7 +273,7 @@ impl Archive {
             named.extend(references.filter_map(|it| it.text_of("Url").map(str::to_owned)));
         }
         for path in named.iter().map(|path| resolve(folder, path)) {
-            if self.documents.contains(&path.to_lowercase()) {
+            if self.documents.contains_key(&path.to_lowercase()) {
                 self.files.keep(&path);
             }
         }
@@ -360,18 +380,4 @@ fn document_of(guid: &str, name: &str, content: Option<Data>) -> Element {
     document.children = vec![guid, name];
     document.children.extend(content.map(content_of));
     document
-}
-
-/// A GUID that is always the same for the same text, by the algorithm FNV-1a.
-fn guid_of(text: &str) -> String {
-    let hash = text
-        .bytes()
-        .fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d, |hash, byte| {
-            (hash ^ u128::from(byte)).wrapping_mul(0x0100_0000_0000_0000_0000_013b)
-        });
-    // The digits for version 8 of a GUID, which is for any algorithm.
-    let mut digits = format!("{hash:032x}");
-    digits.replace_range(12..13, "8");
-    digits.replace_range(16..17, "8");
-    Format::Guid.tidy(&digits)
 }

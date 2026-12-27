@@ -11,13 +11,17 @@ mod functions;
 #[allow(
     clippy::clone_on_copy,
     clippy::large_enum_variant,
+    clippy::new_ret_no_self,
     clippy::same_functions_in_if_condition,
     clippy::wildcard_imports,
+    clippy::wrong_self_convention,
     reason = "generated the same way for every type of the model"
 )]
 mod model {
     use bimrails_bcf::model::*;
-    use bimrails_bcf::{Data, Notice, NoticeKind, Resource};
+    use bimrails_bcf::{
+        Data, DateTime, Difference, DifferenceKind, Notice, NoticeKind, Number, Resource,
+    };
     use pyo3::IntoPyObjectExt;
     use pyo3::exceptions::PyTypeError;
     use pyo3::prelude::*;

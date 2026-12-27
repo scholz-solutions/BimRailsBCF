@@ -3,19 +3,19 @@
 Some of them follow all rules. The others break rules of one kind.
 """
 
+import math
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from bcf_documents import (
     ADDRESSES,
-    DATES,
     IFC_GUIDS,
     IMAGES,
     INSIDE,
-    INTEGERS,
-    NUMBERS,
     OTHERS,
     WORDS,
 )
+from bcf_variants import joined
 from bimrails_bcf import (
     ArchiveFile,
     BimSnippet,
@@ -42,61 +42,44 @@ from bimrails_bcf import (
 )
 from hypothesis import strategies as st
 
-
-def _joined(*parts: list[str]) -> st.SearchStrategy[str]:
-    """One text of each list, one after another."""
-    return st.tuples(*map(st.sampled_from, parts)).map("".join)
-
-
+ZONES = st.none() | st.timezones()
+ZONES |= st.integers(-14 * 60, 14 * 60).map(lambda it: timezone(timedelta(minutes=it)))
+# Python cannot convert a time in the first or last hours that it knows.
+YEARS = [datetime.fromisoformat(f"{it}-01-01") for it in (1800, 2200)]
 # Right values of each kind. Those of `angle` have the limits of BCF 2.1.
 RIGHT = {
     # xmlschema takes all characters for blank that Python does, e.g. a no-break space.
     "text": WORDS.filter(str.strip),
     "ifc guid": IFC_GUIDS,
-    "date": DATES,
-    "integer": INTEGERS,
-    "number": NUMBERS,
-    "positive": st.sampled_from(["1", "1.7777777777777777", "5E-1", "+.1"]),
-    "angle": st.sampled_from(["45", "60.0", "5.5E1"]),
+    "date": st.datetimes(*YEARS, timezones=ZONES) | st.datetimes(),
+    "integer": st.integers(-(2**31), 2**31 - 1),
+    "number": st.floats(allow_nan=False, allow_infinity=False) | st.integers(-9, 9),
+    "positive": st.sampled_from([1, 1.7777777777777777, 5e-324, 1e300]),
+    "angle": st.floats(45, 60),
     "color": st.sampled_from(["FF0000", "80FF0000", "00FF7F"]),
 }
 # Values around the limits of what is right.
-SIGN = ["", "+", "-"]
-DIGITS = ["", "0", "12"]
-NUMBER = _joined(SIGN, DIGITS, ["", ".", ","], DIGITS, ["", "", "e", "E"], SIGN, DIGITS)
-NUMBER |= st.sampled_from(["NaN", "INF", "-INF", "inf", "1e999", "0x1F", "1_0", "٣"])
-ANGLES = ["44.9", "45", "60.1", "0", "-1", "1E-9", "90", "179.9", "180", "360"]
-CLOSE = {
-    "guid": _joined(
+NUMBERS = [math.nan, math.inf, -math.inf, 0, -0.0, -1, 5e-324, 1e300]
+ANGLES = [44.9, 45, 60, 60.1, 90, 179.9, 180, 360]
+CLOSE: dict[str, st.SearchStrategy[Any]] = {
+    "guid": joined(
         ["", "{"],
         ["0b9c2f5e", "0B9C2F5E", "0b9c2f5g"],
         ["-3d0f-4c57-a6d5-", "3d0f4c57a6d5", "-3d0f4c57-a6d5-"],
         ["6a2a3a5f8c11", "6a2a3a5f8c1"],
         ["", "}", " "],
     ),
-    "ifc guid": _joined(
-        ["2O2Fr$t4X7Zf8NOew3FN"], ["r2", "r", "r23", "r,", "r-", " r2"]
-    ),
-    "date": _joined(
-        ["2026", "2024", "1900", "0001", "0000", "26"],
-        ["-02-28", "-02-29", "-12-31", "-11-31", "-13-01", "-1-1", ""],
-        ["T", "T", "T", " ", "t", ""],
-        ["09:30", "23:59", "24:00", "9:30", "09:60", ""],
-        [":00", ":59", ":60", ""],
-        ["", "", ".5", ".0", "."],
-        ["", "Z", "+01:00", "+0100", "-14:00", "+14:01", "+01", "z"],
-    ),
-    "integer": _joined(
-        SIGN, ["", "7", "2147483647", "2147483648"], ["", ".", ".0", ".5"]
-    ),
-    "number": NUMBER,
-    "positive": NUMBER,
-    "angle": NUMBER | st.sampled_from(ANGLES),
-    "color": _joined(
+    "ifc guid": joined(["2O2Fr$t4X7Zf8NOew3FN"], ["r2", "r", "r23", "r,", "r-", " r2"]),
+    "number": st.sampled_from(NUMBERS),
+    "positive": st.sampled_from(NUMBERS),
+    "angle": st.sampled_from([*NUMBERS, *ANGLES]),
+    "color": joined(
         ["", "#", "##"], ["FF", "ff", "F,", "FG"], ["0000", "00", "000000"]
     ),
 }
 BLANK = [None, "", " \n"]
+# The kinds whose values are texts.
+TEXTS = {"text", "guid", "ifc guid", "color"}
 UNKNOWN = "11111111-2222-4333-8444-555555555555"
 # Paths that a file cannot have, or not everywhere.
 PATHS = [None, "", ".", "../a.txt", "/a.txt", "a//b", "a/", "a\\b", "a\nb", " a.txt "]
@@ -140,17 +123,17 @@ class _Drafts:
     def many(self, most: int = 2) -> range:
         return range(self.draw(st.integers(0, most)))
 
-    def right(self, kind: str, *, is_needed: bool = False) -> str | None:
+    def right(self, kind: str, *, is_needed: bool = False) -> Any:
         """A value of a kind, or nothing if the field can do without it."""
         if self.has("missing") or not (is_needed or self.some()):
-            return self.draw(st.sampled_from(BLANK))
+            return self.draw(st.sampled_from(BLANK)) if kind in TEXTS else None
         if kind == "text" and self.has("character"):
             return self.draw(st.sampled_from("\0\v\x1f\ufffe\uffff")) + "a"
         if kind in CLOSE and self.has("value"):
             return self.draw(CLOSE[kind])
         return self.draw(RIGHT[kind])
 
-    def needed(self, kind: str) -> str | None:
+    def needed(self, kind: str) -> Any:
         return self.right(kind, is_needed=True)
 
     def guid(self) -> str | None:
@@ -349,12 +332,12 @@ class _Drafts:
     def point(self) -> Point | None:
         if self.has("missing"):
             return None
-        return Point(x=self.needed("number"), y=self.needed("number"), z="0")
+        return Point(x=self.needed("number"), y=self.needed("number"), z=0)
 
     def direction(self) -> Direction | None:
         if self.has("missing"):
             return None
-        return Direction(x="0", y=self.needed("number"), z=self.needed("number"))
+        return Direction(x=0, y=self.needed("number"), z=self.needed("number"))
 
     def camera(self) -> Camera:
         fields: dict[str, Any] = {
@@ -371,7 +354,7 @@ class _Drafts:
             )
         angle = self.needed("angle")
         if self.is_new and self.some():
-            angle = self.draw(st.sampled_from(["1E-9", "90", "179.9"]))
+            angle = self.draw(st.sampled_from([1e-9, 90, 179.9]))
         return Camera.Perspective(PerspectiveCamera(field_of_view=angle, **fields))
 
     def bitmap(self) -> Bitmap:

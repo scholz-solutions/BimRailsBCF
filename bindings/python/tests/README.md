@@ -84,6 +84,21 @@ same document:
 - one more folder around all files, `\` in the paths and names in upper case
 - no `bcf.version`, no GUID in the topic, and a viewpoint that the topic does not mention
 
+### Values without a meaning count as missing
+
+The test puts random texts into a date, a number, an index and a truth value, e.g. `2026-02-29`,
+`1,5` or `yes`. If XML Schema knows the text, or would know it in the tidy form of the last test,
+the library has to read the same value. Any other text counts as missing.
+
+### A file can be converted
+
+A document in the other version has the same values, except for those that this version does not have
+or that mean something else there. The test checks the angles of the cameras by comparing the
+width and the height of the picture. The library has to report exactly these changes. A
+converted document only lacks what a person has to decide, and if it lacks nothing, its file follows
+the schemas of the other version. A document of BCF 2.1 is the same after it is converted to BCF 3.0
+and back.
+
 ### A damaged file does no harm
 
 A file that ends too early causes an error, and so does another version such as 1.0. The
@@ -114,8 +129,8 @@ that a comment needs a text or a viewpoint. Others follow from the archive: two 
 cannot have the same path. The same module checks what a person should look at although BCF
 allows it, e.g. a comment on a viewpoint that does not exist.
 
-The documents also contain dates, numbers, GUIDs, colors and paths that are put together at
-random, and many of these are wrong.
+The documents also contain numbers at the limits of what is allowed, and GUIDs, colors and paths that
+are put together at random, and many of these are wrong.
 
 ## Working on a file
 
@@ -142,6 +157,26 @@ An unknown field, a value of a wrong type and a class that is not part of the mo
 
 Several threads read, change and write the same document at the same time, with the same
 results as one thread.
+
+## Comparing and merging copies
+
+Code: [test_comparing_and_merging.py](test_comparing_and_merging.py)
+
+The tests draw a document and change its copies: other values, other parts, and lists that are
+shorter or in another order. They write each document as a flat table. The place of an entry in it
+consists of the names of the fields and of GUIDs, so that it does not depend on the order.
+
+### All differences are found
+
+`compare` returns exactly what is different between the tables, with the right paths, GUIDs and
+texts. Of a part that is new, it only names the part and not each field in it.
+
+### Copies can be merged
+
+The merged document contains everything that one of the copies has. Where both have another value, that
+of the later change counts, and `merge` reports the other one. Documents and other parts that are not
+mixed come from one of the copies as a whole, and viewpoints always from the first one. Merging the same copy again changes
+nothing, and copies with different versions cause an error.
 
 ## What is not tested
 

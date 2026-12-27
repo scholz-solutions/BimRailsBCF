@@ -1,11 +1,9 @@
-"""The topics about the four models of the house, an answer to one of them, and the change to
-BCF 2.1.
-"""
+"""The topics about the four models of the house, and an answer to one of them."""
 
-import math
 import struct
 import uuid
 import zlib
+from datetime import UTC, datetime, timedelta, timezone
 
 import bimrails_bcf as bcf
 
@@ -13,6 +11,8 @@ ARCHITECT = "architect@example.com"
 STRUCTURE = "structure@example.com"
 HVAC = "hvac@example.com"
 ELECTRICAL = "electrical@example.com"
+
+GERMANY = timezone(timedelta(hours=1))
 
 # The GUIDs of objects in the IFC models.
 BEAM = "1hOSvn6df7F8_7GcBWlRGQ"
@@ -44,11 +44,11 @@ def picture(red: int, green: int, blue: int) -> bytes:
 
 
 def point(x: float, y: float, z: float) -> bcf.Point:
-    return bcf.Point(x=str(x), y=str(y), z=str(z))
+    return bcf.Point(x=x, y=y, z=z)
 
 
 def direction(x: float, y: float, z: float) -> bcf.Direction:
-    return bcf.Direction(x=str(x), y=str(y), z=str(z))
+    return bcf.Direction(x=x, y=y, z=z)
 
 
 def models(*names: str) -> list[bcf.ModelFile]:
@@ -63,9 +63,9 @@ CLASH = bcf.Topic(
     title="Ventilation duct runs through a beam",
     priority="High",
     labels=["Structure", "HVAC"],
-    creation_date="2026-12-01T09:30:00+01:00",
+    creation_date=datetime(2026, 12, 1, 9, 30, tzinfo=GERMANY),
     creation_author=ARCHITECT,
-    due_date="2026-12-11T00:00:00Z",
+    due_date=datetime(2026, 12, 11, tzinfo=UTC),
     assigned_to=HVAC,
     stage="Building permit",
     description="The duct for the bathroom crosses the beam above the kitchen.",
@@ -86,8 +86,8 @@ CLASH = bcf.Topic(
                 camera_view_point=point(2.5, -4, 1.7),
                 camera_direction=direction(0, 1, 0),
                 camera_up_vector=direction(0, 0, 1),
-                field_of_view="40",
-                aspect_ratio="1.5",
+                field_of_view=40,
+                aspect_ratio=1.5,
             ),
             clipping_planes=[
                 bcf.ClippingPlane(
@@ -99,7 +99,7 @@ CLASH = bcf.Topic(
     comments=[
         bcf.Comment(
             guid=guid("clash/comment"),
-            date="2026-12-01T09:35:00+01:00",
+            date=datetime(2026, 12, 1, 9, 35, tzinfo=GERMANY),
             author=ARCHITECT,
             comment="Can the duct go around the beam?",
             viewpoint_guid=guid("clash/view"),
@@ -114,7 +114,7 @@ OPENING = bcf.Topic(
     title="Opening for the heating pipe",
     priority="Normal",
     labels=["Structure", "HVAC"],
-    creation_date="2026-12-02T14:00:00+01:00",
+    creation_date=datetime(2026, 12, 2, 14, 0, tzinfo=GERMANY),
     creation_author=HVAC,
     assigned_to=STRUCTURE,
     description="The wall in the basement needs an opening of 20 x 20 cm.",
@@ -137,8 +137,8 @@ OPENING = bcf.Topic(
                 camera_view_point=point(4, -10, -1.2),
                 camera_direction=direction(0, 1, 0),
                 camera_up_vector=direction(0, 0, 1),
-                view_to_world_scale="3",
-                aspect_ratio="1.5",
+                view_to_world_scale=3,
+                aspect_ratio=1.5,
             ),
             lines=[
                 bcf.Line(start_point=point(3.9, 0, -1.1), end_point=point(4.1, 0, -1.1))
@@ -149,7 +149,7 @@ OPENING = bcf.Topic(
                     location=point(4, 0, -0.5),
                     normal=direction(0, -1, 0),
                     up=direction(0, 0, 1),
-                    height="0.4",
+                    height=0.4,
                 )
             ],
         )
@@ -163,7 +163,7 @@ DETECTORS = bcf.Topic(
     title="No smoke detector in the bedroom",
     priority="High",
     labels=["Electrical"],
-    creation_date="2026-12-03T08:15:00+01:00",
+    creation_date=datetime(2026, 12, 3, 8, 15, tzinfo=GERMANY),
     creation_author=ARCHITECT,
     assigned_to=ELECTRICAL,
     description="The detector is in the hall, but the law demands one in each bedroom.",
@@ -187,8 +187,8 @@ DETECTORS = bcf.Topic(
                 camera_view_point=point(6, 3, 7.5),
                 camera_direction=direction(0, 0, -1),
                 camera_up_vector=direction(0, 1, 0),
-                field_of_view="40",
-                aspect_ratio="1.5",
+                field_of_view=40,
+                aspect_ratio=1.5,
             ),
         )
     ],
@@ -221,7 +221,7 @@ HOUSE = bcf.Document(
 
 def answered(document: bcf.Document) -> bcf.Document:
     """The document after the HVAC engineer has solved the clash in the model."""
-    date = "2026-12-08T16:20:00+01:00"
+    date = datetime(2026, 12, 8, 16, 20, tzinfo=GERMANY)
 
     def answer(topic: bcf.Topic) -> bcf.Topic:
         if topic.guid != CLASH.guid:
@@ -241,23 +241,3 @@ def answered(document: bcf.Document) -> bcf.Document:
         )
 
     return bcf.edit(document, bcf.Topic, answer)
-
-
-def in_bcf_2_1(document: bcf.Document) -> bcf.Document:
-    """The document for programs that do not read BCF 3.0."""
-
-    def perspective(camera: bcf.PerspectiveCamera) -> bcf.PerspectiveCamera:
-        # The angle is the vertical one in BCF 3.0, and the horizontal one in BCF 2.1.
-        ratio = float(camera.aspect_ratio or 1)
-        half = math.radians(float(camera.field_of_view or 60)) / 2
-        angle = 2 * math.degrees(math.atan(math.tan(half) * ratio))
-        return camera.__replace__(field_of_view=f"{angle:.3f}", aspect_ratio=None)
-
-    document = bcf.edit(document, bcf.PerspectiveCamera, perspective)
-    document = bcf.edit(
-        document, bcf.OrthogonalCamera, lambda it: it.__replace__(aspect_ratio=None)
-    )
-    document = bcf.edit(
-        document, bcf.DocumentFile, lambda it: it.__replace__(description=None)
-    )
-    return document.__replace__(version="2.1")

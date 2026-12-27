@@ -6,9 +6,11 @@
 //! | struct | immutable class with keyword arguments and `__replace__` |
 //! | enum with content | class with a subclass for each variant |
 //! | value list | `str`; the documentation of a field names the texts of its list |
+//! | `Number` | `float` |
+//! | `DateTime` | `datetime.datetime` |
 //!
-//! The types that the BCF API exchanges also get `to_json` and `from_json`. The notice gets a
-//! class in the same way, but is no part of the model.
+//! The types that the BCF API exchanges also get `to_json` and `from_json`. The notice and
+//! the difference get classes in the same way, but are no parts of the model.
 //!
 //! The wrapper of `Topic` is called `PyTopic` in Rust and `Topic` in Python. The
 //! trait `Bridge` in `src/bridge.rs` defines the Python type of each field and
@@ -41,7 +43,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     paths.sort();
     let model = items_of(&paths)?;
-    let others = items_of(&[library.join("notices.rs")])?;
+    let others = items_of(&["notices.rs", "compare.rs"].map(|name| library.join(name)))?;
     let enums = model.iter().chain(&others).filter_map(|item| match item {
         Item::Enum(item) => Some((item.ident.to_string(), texts(item))),
         _ => None,
@@ -115,7 +117,7 @@ fn structure(item: &ItemStruct, enums: &Enums) -> TokenStream {
             #[new]
             #[pyo3(signature = (*, #(#names #defaults),*))]
             #[allow(clippy::too_many_arguments, reason = "keywords in Python")]
-            fn new(#(#names: <#types as Bridge>::Object),*) -> Self {
+            fn __new__(#(#names: <#types as Bridge>::Object),*) -> Self {
                 Self(#name { #(#names: Bridge::from_python(#names)),* })
             }
 
@@ -158,6 +160,8 @@ fn json(class: &Ident) -> TokenStream {
             /// Fields without a value are left out, except for the lists of `Extensions`. So are
             /// those that the API does not have in this object, e.g. the comments of a topic,
             /// which have an address of their own.
+            ///
+            /// Numbers that are infinite or `NaN` become `null`, because JSON does not have them.
             ///
             /// The JSON can have fields that a certain request does not know, e.g. the `guid` of
             /// a new topic, and lacks those that only a server knows, e.g. the `topic_guid` of a

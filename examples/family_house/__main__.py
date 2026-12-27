@@ -6,7 +6,7 @@ from pathlib import Path
 
 import bimrails_bcf as bcf
 import xmlschema
-from house import HOUSE, answered, in_bcf_2_1
+from house import HOUSE, answered
 
 OUTPUT = Path(__file__).parent / "output"
 SCHEMAS = "https://raw.githubusercontent.com/buildingSMART/BCF-XML/{}/Schemas/{}.xsd"
@@ -25,14 +25,16 @@ KINDS = {
     ".bcfv": "visinfo",
 }
 # These are no part of a document.
-OTHERS = {"Error", "Notice", "edit", "find_all"}
+OTHERS = {"Difference", "Error", "Notice", "edit", "find_all"}
 
 
 def main() -> None:
+    answer = answered(HOUSE)
+    for_old_programs, changes = answer.convert("2.1")
     documents = {
         "house.bcf": HOUSE,
-        "house-answered.bcf": answered(HOUSE),
-        "house-answered-2.1.bcf": in_bcf_2_1(answered(HOUSE)),
+        "house-answered.bcf": answer,
+        "house-answered-2.1.bcf": for_old_programs,
     }
     OUTPUT.mkdir(exist_ok=True)
     schemas: dict[str, xmlschema.XMLSchema10] = {}
@@ -47,6 +49,13 @@ def main() -> None:
         print(f"\n{name} (BCF {document.version})")
         for topic in document.topics:
             print(f"  {topic.topic_status:<8}  {topic.assigned_to:<22}  {topic.title}")
+
+    print("\nWhat the answer changes")
+    for difference in HOUSE.compare(answer):
+        print(f"  {difference}")
+    print("\nWhat is different in BCF 2.1")
+    for change in changes:
+        print(f"  {change}")
 
     for name in set(bcf.__all__) - OTHERS:
         if not bcf.find_all(HOUSE, getattr(bcf, name)):

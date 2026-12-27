@@ -1,7 +1,7 @@
 use super::binding::{Binding, Bindings, Form, variant};
 use super::tree::Element;
 use crate::rules::{self, Cx};
-use crate::{Data, Version};
+use crate::{Data, DateTime, Number, Version};
 
 /// A type that can be read from an element or attribute.
 pub(crate) trait Read: Bindings + Sized {
@@ -102,6 +102,28 @@ impl Read for bool {
             "false" | "0" => Some(false),
             _ => None,
         }
+    }
+}
+
+impl Read for i32 {
+    fn read(element: &Element, _: Form) -> Option<Self> {
+        let text = element.text.trim_ascii();
+        // Some programs write `1.0`.
+        let (number, fraction) = text.split_once('.').unwrap_or((text, ""));
+        let is_whole = fraction.bytes().all(|it| it == b'0');
+        number.parse().ok().filter(|_| is_whole)
+    }
+}
+
+impl Read for Number {
+    fn read(element: &Element, _: Form) -> Option<Self> {
+        element.text.parse().ok()
+    }
+}
+
+impl Read for DateTime {
+    fn read(element: &Element, _: Form) -> Option<Self> {
+        element.text.parse().ok()
     }
 }
 
