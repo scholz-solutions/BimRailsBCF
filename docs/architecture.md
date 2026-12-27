@@ -162,9 +162,8 @@ the model.
 The library makes no decision about the content for the user. It does not invent a missing date and does not limit an
 angle. The [guide](guide.md#repair-a-document) shows how a program can do it.
 
-Only the tests and the example use the official schemas, to prove that the written files are valid. They download them,
-because their [licence](https://github.com/buildingSMART/BCF-XML/blob/release_3_0/LICENSE) does not fit that of this
-repository.
+Only the tests use the official schemas, to prove that the written files are valid. They download them, because their
+[licence](https://github.com/buildingSMART/BCF-XML/blob/release_3_0/LICENSE) does not fit that of this repository.
 
 ### One tree for all files
 
