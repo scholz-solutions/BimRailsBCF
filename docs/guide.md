@@ -47,11 +47,12 @@ list. Only `Camera` has no `__replace__`: create a new one.
 
 `from_bcf` is tolerant. It accepts elements in a wrong order, names of another version of BCF, `\` in the paths of the
 archive and a missing `bcf.version`. Texts and numbers that BCF does not allow stay in the document, and
-[`notices`](#see-what-is-missing-or-wrong) reports them. A number, a date, or `true` or `false` that cannot be read as
-such counts as missing. A damaged file raises an [`Error`](#errors).
+[`notices`](#see-what-is-missing-or-wrong) reports them. A number, date or truth value that cannot be read as such
+counts as missing. A damaged file raises an [`Error`](#errors).
 
-`to_bcf` is strict. It only writes files whose XML is valid by the schemas of BCF, so it fails if something is missing
-that they require. A file that can be read can therefore need a [repair](#repair-a-document) before it can be written.
+`to_bcf` is strict. It only writes files that are valid by the schemas of BCF and that follow
+[a few more rules](bcf/structure.md#rules-outside-of-the-schema). A file that can be read can therefore need a
+[repair](#repair-a-document) before it can be written.
 
 ## Find and edit values
 
@@ -181,8 +182,8 @@ def ask(topic: bcf.Topic) -> bcf.Topic:
 document = bcf.edit(document, bcf.Topic, ask)
 ```
 
-`viewpoint_guid` refers to a viewpoint of the same topic. BCF has no replies: the order of the comments is their order
-in the list.
+`viewpoint_guid` refers to a viewpoint of the same topic. BCF has no replies and does not say how the comments are
+sorted, so sort them by their `date`.
 
 ## Types, statuses and other values of a project
 
@@ -199,7 +200,7 @@ document = document.__replace__(
 )
 ```
 
-BCF does not forbid other values, and `notices` does not report them. This example finds them:
+`notices` does not report other values. This example finds them:
 
 ```python
 known = set(document.extensions.topic_statuses)
@@ -268,7 +269,7 @@ works on the document, not on the file, and changes nothing. A `Notice` has thes
 | --- | --- |
 | `missing` | The version of BCF requires the field. |
 | `malformed` | The value is not as it has to be, e.g. the color `red`, or an angle of 200 degrees. |
-| `not allowed` | The version of BCF does not have the field, or it contradicts another one. |
+| `not allowed` | The version of BCF does not have the field, it contradicts another one, or BCF uses the name or path itself. |
 | `repeated` | Another part has the same GUID or path. |
 | `unresolved` | The value refers to a viewpoint or document that is not there. |
 
@@ -329,7 +330,8 @@ this has changed:
 ```python
 converted, changes = document.convert("3.0")
 for change in changes:
-    print(change)  # e.g. "topics[0].viewpoints[0].camera.aspect_ratio: 1.0, …"
+    # e.g. "topics[0].viewpoints[0].camera.aspect_ratio: 1, which BCF 3.0 prescribes …"
+    print(change)
 ```
 
 Do not set `version` with `__replace__` instead, because an angle does not mean the same in both versions. The changes
@@ -342,8 +344,11 @@ are [notices](#see-what-is-missing-or-wrong) of these kinds:
 | `replaced` | 2.1 | `filename` of a `DocumentFile`: BCF 2.1 uses it as the name of a file in the archive, without white space around it |
 | `added` | 3.0 | `aspect_ratio`: the documentation of BCF 3.0 [prescribes](https://github.com/buildingSMART/BCF-XML/blob/release_3_0/Documentation/README.md#implementation-notes) 1.0 for old cameras |
 
-What the other version only writes in another way, such as the `extensions`, is not listed. Converting back does not
-restore what was left out, so keep the original document.
+What the other version only writes in another way, such as the `extensions`, is not listed. Neither are the truth values
+of a `Visibility` that are missing: in BCF 3.0 they mean `False`, and BCF 2.1 does not say what applies, so they become
+`False` there. The other way round, a missing `default_visibility` starts to mean that nothing is visible.
+
+Converting back does not restore what was left out, so keep the original document.
 
 Nothing else is made up. `notices` says what the document still needs, and your program or a person has to decide.
 BCF 3.0 requires a type and a status of each topic, a GUID of each document reference, and a camera in each viewpoint
@@ -395,12 +400,14 @@ import json
 topics = [bcf.Topic.from_json(json.dumps(it)) for it in json.loads(f"[{answer}]")]
 ```
 
-The library does not send anything. Addresses, signing in, pages and errors of HTTP are up to your
-program.
+The library does not send anything. Addresses, signing in, pages and errors of HTTP are up to your program.
 
 `Project`, `Extensions`, `Topic`, `Comment`, `Viewpoint`, `ModelFile`, `DocumentReference` and `DocumentFile` have both
-methods. In the API, each of them has an address of its own, so the JSON of an object does not contain everything
-that belongs to it:
+methods. They are those of the API 3.0. Before you send objects of a document of BCF 2.1, [convert](#change-the-version)
+it to 3.0, because the angle of a camera means something else there. Put what you receive into a document of BCF 3.0.
+
+The API exchanges the parts of a topic separately, so the JSON of an object does not contain everything that belongs to
+it:
 
 | Object | Not in its JSON |
 | --- | --- |
@@ -408,18 +415,20 @@ that belongs to it:
 | `DocumentFile` | `content`, `description` |
 | `ModelFile` | `is_external` |
 
-Send a topic first, and then its comments and viewpoints. The JSON of the API for related topics is a list of
-`{"related_topic_guid": "…"}`, for which the library has no function.
+Send a topic first, and then its comments and viewpoints. The models of a topic are sent together as one list. A document
+is sent as the file itself, and its JSON only comes from the server. The JSON of the API for related topics is a list
+of `{"related_topic_guid": "…"}`, for which the library has no function.
 
 - A server sets the author and the date of a topic or a comment itself. Take over what it answers, as in the example.
 - `from_json` ignores fields that a document does not have, such as `authorization` and the `topic_guid` of a comment.
+  As in a file, a number or date that cannot be read as such counts as missing.
 - To change something, send the whole object, not only the changed fields
   ([source](https://github.com/buildingSMART/foundation-API#13-updating-resources-via-http-put)).
 - A viewpoint that a server returns [has neither its image nor its objects](https://github.com/buildingSMART/BCF-API/tree/release_3_0#353-get-viewpoint-service).
   Get them from their own addresses. When you send a viewpoint, both are in the JSON.
 
-`to_json` does not check the object. Call `notices` on the document before. In a BIM
-snippet, set `is_external` also if it is `False`, because the API requires it.
+`to_json` does not check the object. Call `notices` on the document before. In a BIM snippet, set `is_external` also if
+it is `False`, because the API requires it.
 
 ## From a table and back
 
@@ -462,10 +471,10 @@ For the way back, choose the fields:
 ```python
 with open("topics.csv", "w", newline="", encoding="utf-8-sig") as file:
     writer = csv.writer(file)
-    writer.writerow(["title", "status", "person", "last comment"])
+    writer.writerow(["title", "status", "person", "comments"])
     for topic in document.topics:
-        last = topic.comments[-1].comment if topic.comments else None
-        writer.writerow([topic.title, topic.topic_status, topic.assigned_to, last])
+        count = len(topic.comments)
+        writer.writerow([topic.title, topic.topic_status, topic.assigned_to, count])
 ```
 
 If the table comes back, find the topics again by their `guid` and not by their title.
@@ -484,25 +493,16 @@ Topics, comments and other parts belong together if they have the same GUID, and
 apart from upper and lower case. Parts without a GUID only belong together if they are equal.
 
 - What only one of the documents has is kept, e.g. a comment or a label. Nobody can tell from two documents whether the
-  other person has deleted it or never had it.
+  other person has deleted it or never had it. New parts are at the end of a list, whatever their date.
 - If a field has different values, that of the topic or comment that was changed last counts. If neither is later, and
   for everything outside of topics, that of `document` counts.
 - Viewpoints, BIM snippets, documents and files are not mixed. One of the two counts as a whole. For viewpoints, it is
   always that of `document`, because nobody may change a viewpoint that others have.
 
-`conflicts` contains what was left out because of the last two rules. Show it to a person. Each conflict is a
-`Difference`:
-
-| Attribute | Content |
-| --- | --- |
-| `path` | the field or part, e.g. `topics[0].topic_status` |
-| `guid` | the GUID of the topic, comment or other part that this is, or that contains the field |
-| `kind` | `added`, `removed` or `changed` |
-| `old` | in a conflict, the value that was left out |
-| `new` | in a conflict, the value that counts |
-
-`old` and `new` are texts, also for numbers and dates. They are `None` for the contents of files and for parts with
-fields of their own. With the `guid`, you can find the part, e.g. to show the title of its topic:
+`conflicts` contains what was left out because of the last two rules. Show it to a person, because the value that counts
+can also be the old one, which nobody has changed. Each conflict is a
+`Difference` from the value that was left out (`old`) to the one that counts (`new`). `path` names the field or part.
+With the `guid`, you can find the part, e.g. to show the title of its topic:
 
 ```python
 titles = {
@@ -544,13 +544,18 @@ A file that is read and written again contains the same data, except for:
 - **Elements and attributes that BCF does not have**, e.g. those of a vendor.
 - **What BCF 2.0 has and 2.1 does not:** `Status`, `VerbalStatus` and `ReplyToComment` of a comment. If a topic has
   neither a type nor a status, it gets those of its most recent comment.
-- **One of two files with the same path** in the archive. The last one counts.
+- **One of two files with the same path** in the archive. The last one counts. If the paths only differ in upper and lower
+  case, the first one does.
 - **The names of files that are not in the archive**, e.g. of a snapshot, and the address of a schema for the
-  extensions that is not in the archive. The names in `model_files` and of a BIM snippet are kept.
+  extensions that is not in the archive. The names in `model_files` and of a BIM snippet are kept. The path of a document
+  that is not in the archive becomes the `url` of the reference.
+- **The name of a picture that a BIM snippet also refers to.** The picture gets another name, and the snippet keeps the
+  old one.
+- **The GUID in the file of a viewpoint** if `markup.bcf` has another one for it.
 - **All parts of `extensions.xsd`** except for the lists of values.
 - **A second element where BCF has only one**, e.g. a second camera or a second topic in the same
   `markup.bcf`. The first one counts.
-- **Empty elements**, and numbers, dates, and `true` or `false` that cannot be read as such. They count as missing.
+- **Empty elements**, and numbers, dates and truth values that cannot be read as such. They count as missing.
 - **Digits that do not fit:** a number has about 16 of them, and a date nine after the second.
 - **Comments and processing instructions** in the XML.
 
@@ -584,29 +589,34 @@ except bcf.Error as error:
 - the data is not a ZIP archive, or the archive is damaged or encrypted
 - it contains neither a `bcf.version` nor a topic
 - it has another version than 2.0, 2.1 and 3.0
-- one of its XML files is truncated, is not correct XML or is nested too deeply
-- the unpacked files together have more than 1 GiB
+- one of its XML files is truncated, is not correct XML, is nested too deeply or has a wrong root element
+- the unpacked files together have more than 1 GiB, or their XML more than 5 million elements and attributes
 
 `to_bcf` fails if a [notice](#see-what-is-missing-or-wrong) prevents writing, and `merge` if the documents have
 different versions.
 
 A value of a wrong type, such as `title=5`, is a `TypeError`, and a number that is too large for its field an
-`OverflowError`. A `version` that the library cannot write is a
-`ValueError`, but no `bcf.Error`.
+`OverflowError`. A `version` that the library cannot write is a `ValueError`, but no `bcf.Error`.
 
 ## Python details
 
 ### Types
 
-| Value | Type |
+| Rust | Python |
 | --- | --- |
-| list | `tuple`; parameters take any sequence |
-| content of an image or file | `bytes` |
-| date | `datetime` |
-| coordinate, angle, height, ratio | `float`; parameters also take `int` |
-| `index` | `int` |
-| yes or no | `bool` |
-| all others, also GUIDs | `str` |
+| struct | immutable class; the constructor takes keyword arguments |
+| enum with content: `Camera` | one class per variant, e.g. `Camera.Perspective`, with the content in `value` |
+| `Version::V2_1` | `str`, e.g. `"2.1"` |
+| `NoticeKind`, `DifferenceKind` | `str` with the name, e.g. `"not allowed"` |
+| `String`, also for GUIDs | `str` |
+| `Number` | `float`; parameters also take `int` |
+| `i32` | `int` |
+| `bool` | `bool` |
+| `DateTime` | `datetime` |
+| `Data` | `bytes` |
+| `Vec` | `tuple`; parameters take any sequence |
+| `Error` | `bcf.Error`, a `ValueError` |
+| `to_json` and `from_json` of the trait `Resource` | methods of the classes |
 
 If a file states no time zone, the `tzinfo` of the date is `None`. The documentation of BCF 3.0 says that such a time is
 in UTC. Python cannot compare it with a date that has a time zone, so replace it before you sort:
@@ -644,22 +654,8 @@ async def read(data: bytes) -> bcf.Document:
 
 ## Rust
 
-The names are the same as in Python, and the types of the model are in the module `model`:
-
-| Rust | Python |
-| --- | --- |
-| struct | immutable class; the constructor takes keyword arguments |
-| enum with content: `Camera` | one class per variant, e.g. `Camera.Perspective`, with the content in `value` |
-| `Version::V2_1` | `str`, e.g. `"2.1"` |
-| `NoticeKind`, `DifferenceKind` | `str` with the name, e.g. `"not allowed"` |
-| `String` | `str` |
-| `Number` | `float` |
-| `i32` | `int` |
-| `DateTime` | `datetime` |
-| `Data` | `bytes` |
-| `Vec` | `tuple`; parameters take any sequence |
-| `Error` | `bcf.Error`, a `ValueError` |
-| `to_json` and `from_json` of the trait `Resource` | methods of the classes |
+The names are the same as in Python, except for those in the [table](#types) above. The types of the model are in
+the module `model`.
 
 Documents are mutable, so `convert` and `merge` change the document itself and return only the changes or conflicts:
 

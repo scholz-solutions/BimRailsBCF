@@ -20,6 +20,7 @@ XSI = "http://www.w3.org/2001/XMLSchema-instance"
 XS = "http://www.w3.org/2001/XMLSchema"
 XML_SPACE = " \t\r\n"
 
+GUID = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 GUIDS = {"Guid", "DocumentGuid"}
 DATES = {"CreationDate", "Date", "DueDate", "ModifiedDate"}
 NUMBERS = {"X", "Y", "Z", "Height", "ViewToWorldScale", "FieldOfView", "AspectRatio"}
@@ -197,14 +198,14 @@ def _upgrade_status(markup: etree._Element) -> None:
     topic = markup.find("Topic")
     assert topic is not None
     names = {"Status": "TopicType", "VerbalStatus": "TopicStatus"}
-    if comments and not any(topic.get(it, "").strip() for it in names.values()):
+    if comments and all(is_blank(topic.get(it)) for it in names.values()):
         last = max(
             reversed(comments),
             key=lambda it: moment((it.findtext("Date") or "").strip()),
         )
         for name, own in names.items():
             if is_blank(topic.get(own)):
-                topic.set(own, (last.findtext(name) or "").strip())
+                topic.set(own, (last.findtext(name) or "").strip(XML_SPACE))
     for node in comments:
         _take(node, *names, "Topic", "ReplyToComment")
 
@@ -232,10 +233,17 @@ class _Reader:
         self.paths = {path.lower(): path for path in files}
         # The files that others name, or that are read in another way.
         self.used: set[str] = set()
+        # The files of documents that a model or the data of a snippet refers to as well.
+        self.kept: set[str] = set()
+
+    def find(self, folder: str, reference: str) -> str | None:
+        """The path of the file that a reference leads to, if it exists."""
+        path = resolve(folder, reference.strip()).lower()
+        return self.paths.get(path) or self.paths.get(reference.strip().lower())
 
     def get(self, folder: str, reference: str) -> Any:
         """The file that a reference leads to, if it exists."""
-        path = self.paths.get(resolve(folder, reference.strip()).lower())
+        path = self.find(folder, reference)
         if path is None:
             return None
         self.used.add(path)
@@ -263,6 +271,10 @@ class _Reader:
             texts += [it.get("value") for it in nodes]
             values[name] = [it for it in texts if not is_blank(it)]
         return values
+
+    def rest(self) -> list[str]:
+        """The paths of the files that nothing else contains."""
+        return [it for it in self.files if it not in self.used or it in self.kept]
 
     def documents(self) -> list[Any]:
         info = self.get("", "documents.xml")
@@ -296,9 +308,15 @@ class _Reader:
                 found = view.xpath("Bitmap | Bitmaps/Bitmap")
                 images += [self.text(folder, it, "Reference") for it in found]
             viewpoints.append((None if view is None else content(view), images))
-        inside = [it for it in self.files if it.startswith(f"{folder}/")]
-        rest = {it[len(folder) + 1 :]: it for it in inside if it not in self.used}
-        self.used |= {*rest.values()}
+        named = [self.find(folder, it.text or "") for it in markup.iter("Reference")]
+        # BCF does not allow additional files in the folders of documents.
+        others = rf"{re.escape(folder)}/|documents/{GUID}/"
+        self.kept |= {
+            it for it in named if it and not re.match(others, it, re.IGNORECASE)
+        }
+        inside = [it for it in self.rest() if it.startswith(f"{folder}/")]
+        rest = {it[len(folder) + 1 :]: it for it in inside}
+        self.used |= {*inside}
         others = {name: self.files[it] for name, it in rest.items()}
         return content(markup), references, viewpoints, others
 
@@ -323,5 +341,5 @@ def contents(files: Files) -> dict[str, Any]:
             reader.topic(it) for it in files if it.lower().endswith("/markup.bcf")
         ],
     }
-    others = {it: file for it, file in files.items() if it not in reader.used}
+    others = {it: files[it] for it in reader.rest()}
     return own | {"files": others}

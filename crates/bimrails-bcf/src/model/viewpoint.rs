@@ -64,19 +64,20 @@ pub struct Visibility {
     /// The components for which the opposite applies.
     #[bcf(path = "Visibility/Exceptions/Component")]
     pub exceptions: Vec<Component>,
-    /// Whether spaces are visible; `false` if missing.
+    /// Whether spaces are visible. If missing, `false` in BCF 3.0 and undefined in BCF 2.1.
     #[bcf(
         path = "2.1: ViewSetupHints/@SpacesVisible | Visibility/ViewSetupHints/@SpacesVisible",
         json = "view_setup_hints/spaces_visible"
     )]
     pub spaces_visible: Option<bool>,
-    /// Whether the boundaries of spaces are visible; `false` if missing.
+    /// Whether the boundaries of spaces are visible. If missing, `false` in BCF 3.0 and undefined
+    /// in BCF 2.1.
     #[bcf(
         path = "2.1: ViewSetupHints/@SpaceBoundariesVisible | Visibility/ViewSetupHints/@SpaceBoundariesVisible",
         json = "view_setup_hints/space_boundaries_visible"
     )]
     pub space_boundaries_visible: Option<bool>,
-    /// Whether openings are visible; `false` if missing.
+    /// Whether openings are visible. If missing, `false` in BCF 3.0 and undefined in BCF 2.1.
     #[bcf(
         path = "2.1: ViewSetupHints/@OpeningsVisible | Visibility/ViewSetupHints/@OpeningsVisible",
         json = "view_setup_hints/openings_visible"
@@ -103,7 +104,7 @@ pub struct Component {
 pub struct Coloring {
     /// The color as red, green and blue in hexadecimal digits, e.g. `FF0000`. Two more digits in
     /// front are for the transparency, e.g. `80FF0000`.
-    #[bcf(path = "@Color", format = "2.1: upper_color | color", required = "3.0")]
+    #[bcf(path = "@Color", format = "color", required = "3.0")]
     pub color: Option<String>,
     /// The components.
     #[bcf(path = "2.1: Component | Components/Component", required)]

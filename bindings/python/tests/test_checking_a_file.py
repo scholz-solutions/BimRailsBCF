@@ -3,52 +3,50 @@
 import re
 
 import pytest
-from bcf_drafts import drafts
-from bcf_rules import Rules, is_empty, place_of
+from bcf_documents import documents
+from bcf_model import at, is_empty
+from bcf_rules import broken, by_documentation, mistaken
 from bcf_schema import Schemas
-from bcf_xml import contents, unpack
-from bimrails_bcf import Camera, Document, Error
+from bimrails_bcf import Document, Error
 from hypothesis import event, given, note, settings
+from hypothesis import strategies as st
 
-# There are many rules to break, and the documents are small.
-many = settings(max_examples=10 * settings().max_examples)
-
-
-def _field(document: Document, path: str) -> object:
-    """What the path of a notice leads to. A path does not name the kind of a camera."""
-    value: object = document
-    for name, number in re.findall(r"(\w+)(?:\[(\d+)\])?", path):
-        value = getattr(value.value if isinstance(value, Camera) else value, name)
-        if number:
-            assert isinstance(value, tuple)
-            value = value[int(number)]
-    return value
+# There are many rules to break.
+many = settings(max_examples=5 * settings().max_examples)
 
 
+@pytest.mark.parametrize("version", ["2.1", "3.0"])
 @many
-@given(document=drafts())
-def test_notices_find_all_that_is_wrong(schemas: Schemas, document: Document):
+@given(data=st.data())
+def test_notices_find_all_that_is_wrong(
+    schemas: Schemas, version: str, data: st.DataObject
+):
+    files = data.draw(documents(schemas, version))
+    found, by_schema = data.draw(broken(schemas, version, files))
+    document, wrong = data.draw(mistaken(found, by_schema))
+    note(document)
+    rules = by_documentation(document)
+    wrong |= by_schema.wrong | rules.wrong
     notices = document.notices()
-    rules = Rules(document, schemas)
-    wrong = [it for it in notices if it.prevents_writing]
-    values = {it.path for it in wrong if it.kind in {"malformed", "repeated"}}
-    assert values == rules.values
-    places = {place_of(it.path) for it in wrong if it.path not in values}
-    assert places == rules.places
-    assert {it.path for it in notices if not it.prevents_writing} == rules.hints
+    serious = [it for it in notices if it.prevents_writing]
+    event("wrong" if serious else "right")
+    assert {it.path for it in serious} == wrong
+    odd = {it.path: it.kind for it in notices if not it.prevents_writing}
+    expected = by_schema.odd | rules.odd
+    assert expected <= {*odd}
+    # Where BCF 2.1 allows an empty text, the valid file can also have some.
+    more = {odd[it] for it in {*odd} - expected}
+    assert more <= ({"missing"} if version == "2.1" else set())
     assert len({(it.path, it.kind) for it in notices}) == len(notices)
     for it in notices:
-        is_missing = it.kind == "missing"
-        assert is_empty(_field(document, it.path)) == is_missing, it
+        assert is_empty(at(document, it.path)) == (it.kind == "missing"), it
 
-    event("wrong" if wrong else "right")
-    if wrong:
+    if serious:
         # A wrong file never leaves the program.
-        with pytest.raises(Error, match=f"^{re.escape(str(wrong[0]))}$"):
+        with pytest.raises(Error, match=f"^{re.escape(str(serious[0]))}$"):
             document.to_bcf()
-        return
-    data = document.to_bcf()
-    written = unpack(data)
-    note(written)
-    assert contents(written) == contents(rules.files)
-    assert Document.from_bcf(data).to_bcf() == data
+    else:
+        saved = Document.from_bcf(document.to_bcf())
+        for it in document.compare(saved):
+            # GUIDs and paths get the form that BCF asks for.
+            assert (it.old or "").strip().lower() == it.new

@@ -2,30 +2,41 @@
 
 import re
 from collections import Counter
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, NamedTuple
 
 import pytest
-from bcf_drafts import drafts, right
-from bcf_rules import FIELDS, VALUES, fields, is_empty, text_of
+from bcf_documents import documents, pack
+from bcf_model import (
+    KINDS,
+    VALUES,
+    changed,
+    example,
+    fields,
+    is_empty,
+    rebuilt,
+    text_of,
+)
+from bcf_schema import Schemas
 from bcf_xml import moment, tidy
 from bimrails_bcf import (
-    ArchiveFile,
     Camera,
+    Comment,
     Difference,
     Document,
     Error,
-    Viewpoint,
-    Visibility,
+    Topic,
     edit,
     find_all,
 )
-from hypothesis import assume, event, given, note
+from hypothesis import event, given, note
 from hypothesis import strategies as st
 
-KINDS = [Document, Viewpoint, Visibility, ArchiveFile, *FIELDS]
 # The lists and fields whose parts are not mixed.
 WHOLE = {"bim_snippet", "document_references", "documents", "files", "viewpoints"}
+# Every class except for the choice between two kinds of cameras.
+PARTS = tuple(it for it in KINDS if it is not Camera)
+GUID = "0b9c2f5e-3d0f-4c57-a6d5-6a2a3a5f8c11"
 LAST = ["modified_date", "modified_author"]
 
 
@@ -55,25 +66,12 @@ def _identity(value: Any) -> object:
     return repr(_filled(value))
 
 
-def _names(values: Any, others: Any) -> list[object]:
-    """A name for each value of a list. Two parts belong together if they have the same name.
-
-    Usually, the name is the identity. If several parts have the same one, those with the same
-    content belong together, and then the others in their order.
-    """
-    identities = Counter(map(_identity, values)) | Counter(map(_identity, others))
-    contents = Counter(repr(_filled(it)) for it in others)
+def _names(values: Any) -> list[object]:
+    """A name for each value of a list. Equal values without a GUID or path are numbered."""
     counts: Counter[object] = Counter()
     names: list[object] = []
     for value in values:
         name = _identity(value)
-        # Parts with a GUID or path have a tuple.
-        if isinstance(name, tuple) and identities[name] > 1:
-            content = repr(_filled(value))
-            counts[content, True] += 1
-            if counts[content, True] <= contents[content]:
-                names.append((name, content, counts[content, True]))
-                continue
         counts[name] += 1
         names.append((name, counts[name]))
     return names
@@ -105,11 +103,11 @@ def _filled(value: Any) -> Any:
     return {it: _filled(own) for it, own in parts.items() if not is_empty(own)}
 
 
-def _entries(document: Document, other: Document) -> dict[Place, Entry]:
-    """All that a document says. Each entry has the same place as its partner in the other one."""
+def _entries(document: Document) -> dict[Place, Entry]:
+    """All that a document says. The place of an entry does not depend on the order."""
     found: dict[Place, Entry] = {}
 
-    def add(value: Any, other: Any, place: Place, path: str, guid: str | None) -> None:
+    def add(value: Any, place: Place, path: str, guid: str | None) -> None:
         if is_empty(value):
             return
         if isinstance(value, VALUES):
@@ -119,33 +117,25 @@ def _entries(document: Document, other: Document) -> dict[Place, Entry]:
         if isinstance(value, Camera):
             kind = type(value).__name__
             found[place] = Entry(path, guid, (kind,))
-            other = getattr(other, "value", None)
-            return add_fields(value.value, other, (*place, kind), path, guid)
+            return add_fields(value.value, (*place, kind), path, guid)
         own = getattr(value, "guid", None)
         guid = guid if is_empty(own) else own
         found[place] = Entry(path, guid)
-        add_fields(value, other, place, path, guid)
+        add_fields(value, place, path, guid)
 
-    def add_fields(
-        value: Any, other: Any, place: Place, path: str, guid: str | None
-    ) -> None:
+    def add_fields(value: Any, place: Place, path: str, guid: str | None) -> None:
         for field in fields(type(value)):
-            own, twin = getattr(value, field), getattr(other, field, None)
+            own = getattr(value, field)
             inner = f"{path}.{field}".removeprefix(".")
             if not isinstance(own, tuple):
-                add(own, twin, (*place, field), inner, guid)
+                add(own, (*place, field), inner, guid)
                 continue
-            twins = [it for it in twin or () if not is_empty(it)]
             filled = [(at, it) for at, it in enumerate(own) if not is_empty(it)]
-            names = _names([it for _, it in filled], twins)
-            partners = dict(
-                zip(_names(twins, [it for _, it in filled]), twins, strict=True)
-            )
+            names = _names([it for _, it in filled])
             for name, (number, it) in zip(names, filled, strict=True):
-                key = (*place, field, name)
-                add(it, partners.get(name), key, f"{inner}[{number}]", guid)
+                add(it, (*place, field, name), f"{inner}[{number}]", guid)
 
-    add(document, other, (), "", None)
+    add(document, (), "", None)
     return found
 
 
@@ -172,49 +162,10 @@ def _differences(old: dict[Place, Entry], new: dict[Place, Entry]) -> list[Diffe
 
 
 def _sorted(differences: Any) -> list[str]:
-    return sorted(map(repr, differences))
-
-
-def _changed(data: st.DataObject, document: Document, donor: Document) -> Document:
-    """The document with another value in one field of one part."""
-    kinds = [it for it in KINDS if find_all(document, it)]
-    kind: Any = data.draw(st.sampled_from(kinds))
-    names = [it for it in fields(kind) if it != "version"]
-    field = data.draw(st.sampled_from(names))
-    own = find_all(document, kind)
-    value = getattr(data.draw(st.sampled_from([*find_all(donor, kind), *own])), field)
-    if isinstance(value, tuple):
-        end = data.draw(st.integers(0, len(value)))
-        value = data.draw(st.permutations(value))[:end]
-    left = data.draw(st.integers(0, len(own) - 1))
-
-    def change(part: Any) -> Any:
-        nonlocal left
-        left -= 1
-        return part.__replace__(**{field: value}) if left == -1 else part
-
-    return edit(document, kind, change)
-
-
-def _answer(data: st.DataObject, document: Document, donor: Document) -> Document:
-    """The document after a few changes."""
-    for _ in range(data.draw(st.integers(0, 4))):
-        document = _changed(data, document, donor)
-    return document
-
-
-@given(data=st.data())
-def test_all_differences_are_found(data: st.DataObject):
-    old = data.draw(drafts())
-    new = _answer(data, old, data.draw(drafts()))
-    found = old.compare(new)
-    note(new)
-    note("\n".join(map(str, found)))
-    assert _sorted(found) == _sorted(
-        _differences(_entries(old, new), _entries(new, old))
+    """The differences in one order. How a GUID is written there does not matter."""
+    return sorted(
+        repr(it.__replace__(guid=it.guid and it.guid.lower())) for it in differences
     )
-    assert old.compare(old) == ()
-    event(f"differences: {min(len(found), 3)}")
 
 
 def _last_change(entries: dict[Place, Entry]) -> dict[Place, Any]:
@@ -228,35 +179,15 @@ def _last_change(entries: dict[Place, Entry]) -> dict[Place, Any]:
     return times
 
 
-def _has_own_names(document: Document) -> bool:
-    """Whether no two parts of a list have the same GUID or path."""
-    return all(
-        len({_identity(it) for it in own}) == len(own)
-        for kind in KINDS
-        for part in find_all(document, kind)
-        for field in fields(kind)
-        if isinstance(own := getattr(part, field), tuple)
-        and any(hasattr(it, "guid") or hasattr(it, "path") for it in own)
-    )
-
-
-@given(data=st.data())
-def test_copies_can_be_merged(data: st.DataObject):
-    base = data.draw(right())
-    donor = data.draw(right())
-    ours = _answer(data, base, donor)
-    theirs = _answer(data, base, donor)
-    # The other test shows which parts belong together if a GUID or path is repeated.
-    assume(_has_own_names(ours) and _has_own_names(theirs))
-    note((ours, theirs))
-    merged, conflicts = ours.merge(theirs)
-    note("\n".join(map(str, conflicts)))
-
-    entries, others = _entries(ours, theirs), _entries(theirs, ours)
+def _merged(
+    entries: dict[Place, Entry], others: dict[Place, Entry]
+) -> tuple[dict[Place, Entry], dict[Place, Entry]]:
+    """What counts after a merge, and what each of these entries was in the other copy."""
     own_times, other_times = _last_change(entries), _last_change(others)
-    ids = [it.project and it.project.project_id for it in (ours, theirs)]
+    own_id, other_id = (it.get(("project", "project_id")) for it in (entries, others))
+    is_other = own_id and other_id and own_id.value != other_id.value
     # Two projects are not mixed.
-    whole_parts = WHOLE | ({"project"} if all(ids) and ids[0] != ids[1] else set())
+    whole_parts = WHOLE | ({"project"} if is_other else set())
     kept: dict[Place, Entry] = {}
     lost: dict[Place, Entry] = {}
     for place in {*entries, *others}:
@@ -286,10 +217,45 @@ def test_copies_can_be_merged(data: st.DataObject):
             both = {place: source[place]} if place in source else {}
             kept |= both
             lost |= both
+        elif place[-1:] == ("guid",):
+            # The GUIDs of two parts that belong together are the same.
+            kept[place] = lost[place] = entries.get(place) or others[place]
         else:
             kept[place] = first.get(place) or second[place]
             lost[place] = second.get(place) or first[place]
-    found = _entries(merged, merged)
+    return kept, lost
+
+
+@given(data=st.data())
+def test_copies_are_compared_and_merged(schemas: Schemas, data: st.DataObject):
+    version = data.draw(st.sampled_from(["2.1", "3.0"]))
+    base, donor = (
+        rebuilt(Document.from_bcf(pack(data.draw(documents(schemas, version)))))
+        for _ in range(2)
+    )
+    # The copies have changes in the same few kinds of parts, so that these meet.
+    kinds = [it for it in KINDS if find_all(base, it) and it is not Camera]
+    some = data.draw(st.lists(st.sampled_from(kinds), min_size=1, max_size=2))
+    ours = theirs = base
+    for kind in some * 2:
+        ours = data.draw(changed(ours, donor, kind))
+        theirs = data.draw(changed(theirs, donor, kind))
+    if data.draw(st.booleans()):
+        last = datetime(9000, 1, 1, tzinfo=UTC)
+        theirs = edit(theirs, Topic, lambda it: it.__replace__(modified_date=last))
+    note((ours, theirs))
+    entries, others = _entries(ours), _entries(theirs)
+    found = ours.compare(theirs)
+    note("\n".join(map(str, found)))
+    assert _sorted(found) == _sorted(_differences(entries, others))
+    event(f"differences: {min(len(found), 3)}")
+    twins = edit(ours, Topic, lambda it: _with_twins(it, find_all(base, Comment)))
+    assert twins.compare(rebuilt(twins, PARTS, _elsewhere)) == ()
+
+    merged, conflicts = ours.merge(theirs)
+    note("\n".join(map(str, conflicts)))
+    kept, lost = _merged(entries, others)
+    found = _entries(merged)
     assert {it: own.value for it, own in found.items()} == {
         it: own.value for it, own in kept.items()
     }
@@ -299,11 +265,39 @@ def test_copies_can_be_merged(data: st.DataObject):
     event(f"conflicts: {min(len(conflicts), 3)}")
 
     assert merged.merge(ours)[0].compare(merged) == ()
-    same, conflicts = ours.merge(ours)
-    assert (same.compare(ours), conflicts) == ((), ())
+    # A blank text says nothing, so it replaces nothing.
+    assert ours.merge(rebuilt(ours, (Topic, Comment), _with_blanks)) == (ours, ())
     other: Any = "2.1" if ours.version == "3.0" else "3.0"
     with pytest.raises(Error, match=r"^version: "):
         ours.merge(theirs.__replace__(version=other))
+
+
+def _with_twins(topic: Topic, comments: tuple[Comment, ...]) -> Topic:
+    """The topic with several comments that have the same GUID."""
+    comments = (*topic.comments, *comments)
+    comments = tuple(it.__replace__(guid=GUID) for it in comments)
+    return topic if is_empty(topic.guid) else topic.__replace__(comments=comments)
+
+
+def _elsewhere(part: Any) -> Any:
+    """The same with its dates in another time zone, and with its lists in another order."""
+    changes: dict[str, Any] = {}
+    for field in fields(type(part)):
+        own = getattr(part, field)
+        # In another time zone, the first or last day could be outside of the years 1 to 9999.
+        if isinstance(own, datetime) and 1 < own.year < 9999:
+            own = own if own.tzinfo else own.replace(tzinfo=UTC)
+            changes[field] = own.astimezone(timezone(timedelta(hours=1)))
+        elif isinstance(own, tuple):
+            changes[field] = own[::-1]
+    return part.__replace__(**changes)
+
+
+def _with_blanks(part: Any) -> Any:
+    """The part with a blank text in each field for a text that says nothing."""
+    names = [it for it in fields(type(part)) if is_empty(getattr(part, it))]
+    names = [it for it in names if isinstance(example(type(part), it), str)]
+    return part.__replace__(**dict.fromkeys(names, "\t"))
 
 
 def _anywhere(difference: Difference) -> Difference:

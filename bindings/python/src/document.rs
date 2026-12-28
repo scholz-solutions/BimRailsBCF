@@ -54,13 +54,13 @@ impl PyDocument {
     /// Writes the document as a BCF file of its version.
     ///
     /// The XML in it is valid by the schemas of BCF. `notices` says what prevents that. `from_bcf`
-    /// reads the same document again, except for texts that are blank or get another form, as
-    /// described there.
+    /// reads the same document again, except that blank texts are missing and some texts get the
+    /// form that BCF asks for, e.g. a GUID in upper case.
     ///
     /// The XML follows Canonical XML 1.0, which is always in UTF-8. The same document always
     /// results in the same bytes. The names of the files in the archive are made from the GUIDs.
     /// In BCF 2.1, the files of the first viewpoint of a topic are called `viewpoint.bcfv` and
-    /// `snapshot.png`, because some programs only read these.
+    /// `snapshot.png`, or `snapshot.jpg` for a JPEG, because some programs only read these.
     ///
     /// Raises:
     ///     Error: One of the notices prevents writing. The error is the first of them.
@@ -157,8 +157,9 @@ impl PyDocument {
     ///
     /// Returns:
     ///     The new document, and the conflicts. A conflict is a difference from the value that
-    ///     was left out to the one that counts. Its path is that in the new document, except for the
-    ///     index of a value that was left out of a list. The new values of `modified_date` and `modified_author` are no conflicts.
+    ///     was left out to the one that counts. Its path is that in the new document, except for
+    ///     the index of a value that was left out of a list. The new values of `modified_date` and
+    ///     `modified_author` are no conflicts.
     ///
     /// Raises:
     ///     Error: The documents have different versions. `convert` one of them first.

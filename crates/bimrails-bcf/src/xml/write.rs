@@ -6,9 +6,8 @@ use crate::rules::{self, Cx, Holds, holds};
 
 /// Elements that come before all others in the element that contains them, in this order. The
 /// others have the order of the fields.
-const FIRST: [&str; 6] = [
+const FIRST: [&str; 5] = [
     "Header",
-    "Topic",
     "ViewSetupHints",
     "Selection",
     "Visibility",
@@ -48,15 +47,15 @@ pub(crate) fn write(
             }
             let mut child = Element::new(*last);
             match value.leaf() {
-                Some(Leaf::Text(text)) => {
-                    let format = rules::value(member.format, cx);
-                    child.text = format.map_or_else(|| text.to_owned(), |it| it.tidy(text));
-                }
-                Some(Leaf::Flag(flag)) => child.text = flag.to_string(),
-                Some(Leaf::Integer(number)) => child.text = number.to_string(),
-                Some(Leaf::Number(number)) => child.text = number.to_string(),
-                Some(Leaf::DateTime(date)) => child.text = date.to_string(),
                 Some(Leaf::Data(data)) => child.data = Some(data.clone()),
+                Some(leaf) => {
+                    let text = leaf.text().unwrap_or_default();
+                    let format = rules::value(member.format, cx);
+                    child.text = match format {
+                        Some(format) => format.tidy(&text),
+                        None => text,
+                    };
+                }
                 None => write(value, binding.inner, &mut child, version),
             }
             // Each attribute with a value of a list has an element of its own.

@@ -6,7 +6,8 @@
 //!
 //! Texts and numbers that a version does not allow are kept as they were read, and
 //! [`Document::notices`](crate::Document::notices) finds them. Required data is `Option`,
-//! because it can be missing. The types and statuses of topics are texts, because each project has its own.
+//! because it can be missing. The types and statuses of topics are texts, because each project
+//! has its own.
 
 // The crate `bimrails-bcf-derive` explains the `bcf` annotations.
 

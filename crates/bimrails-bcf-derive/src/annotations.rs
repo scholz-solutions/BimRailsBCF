@@ -8,7 +8,7 @@ use quote::{format_ident, quote};
 use syn::Error;
 use syn::spanned::Spanned;
 
-use crate::condition::{Cond, by_version, valued};
+use crate::condition::{Cond, valued};
 
 /// The annotations of a type.
 #[derive(FromDeriveInput)]
@@ -76,13 +76,15 @@ pub(crate) struct Entry {
 
 /// The location of the values of type `ty`.
 fn binding(path: &str, json: &str, ty: &TokenStream) -> Tokens {
-    let paths = by_version(path)?;
-    let paths = paths.iter().map(|path| names(path));
+    if path.split('|').all(|part| part.contains(": ")) {
+        return Err("expected a path without a version at the end".to_owned());
+    }
+    let path = valued(Some(path), &[], |path| Ok(names(path)))?;
     let keys = json.strip_suffix("[]");
     let is_kept = keys.is_some();
     let json = names(keys.unwrap_or(json));
     Ok(quote! {
-        paths: [#(#paths),*],
+        path: #path,
         json: #json,
         is_kept: #is_kept,
         inner: <#ty as crate::xml::binding::Bindings>::BINDINGS,

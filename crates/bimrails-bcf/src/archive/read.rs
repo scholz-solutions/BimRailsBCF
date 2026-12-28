@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::mem;
 
 use super::container::{Files, inside, parent, resolve};
 use super::{bitmaps, children, extensions, legacy, viewpoints};
@@ -31,6 +32,7 @@ pub(super) fn read(data: &[u8]) -> Result<Document, Error> {
         files,
         folder,
         documents: HashMap::new(),
+        named: Vec::new(),
         left: MAX_ELEMENTS,
     };
     archive.version(version.as_deref())?;
@@ -58,6 +60,8 @@ struct Archive {
     folder: String,
     /// The GUIDs of the documents by the paths of their files, in lower case.
     documents: HashMap<String, String>,
+    /// The paths outside of their own folder that topics name, except for those of documents.
+    named: Vec<String>,
     /// How many more elements and attributes the XML files may have.
     left: usize,
 }
@@ -88,10 +92,8 @@ impl Archive {
             None if self.files.contain(&self.path("extensions.xml")) => Version::V3_0,
             None => Version::V2_1,
         };
-        let version = self.version.to_string();
-        let element = Element::with_text("@VersionId", version);
-        let mut version = Element::new("Version");
-        version.children.push(element);
+        let version = Element::with_text("@VersionId", self.version.to_string());
+        let version = Element::with_children("Version", [version]);
         self.root.children.push(version);
         Ok(())
     }
@@ -120,41 +122,31 @@ impl Archive {
     fn documents(&mut self) -> Result<(), Error> {
         let info = self.xml(&self.path("documents.xml"))?;
         let mut info = info.unwrap_or_else(|| Element::new("DocumentInfo"));
-        let mut guids = HashSet::new();
-        let list = info.descend(&["Documents"]);
-        for document in &mut list.children {
-            let guid = document.text_of("@Guid").unwrap_or_default();
-            let folder = self.path("Documents");
-            let content = self.files.get(&format!("{folder}/{guid}"));
-            let guid = Format::Guid.tidy(guid);
-            let content = content.or_else(|| self.files.get(&format!("{folder}/{guid}")));
-            let path = format!("{folder}/{guid}").to_lowercase();
-            self.documents.insert(path, guid.clone());
-            guids.insert(guid);
-            document.children.extend(content.map(content_of));
-        }
         let folder = self.path("Documents");
+        let mut guids = HashSet::new();
+        for document in &mut info.descend(&["Documents"]).children {
+            let own = document.text_of("@Guid").unwrap_or_default().to_owned();
+            let guid = Format::Guid.tidy(&own);
+            let content = [&own, &guid].into_iter().find_map(|name| {
+                let path = format!("{folder}/{name}");
+                self.documents.insert(path.to_lowercase(), guid.clone());
+                self.files.get(&path)
+            });
+            document.children.extend(content.map(content_of));
+            guids.insert(guid);
+        }
+        self.root.children.push(info);
         for path in self.files.rest_in(&folder) {
             let own = inside(&folder, &path).unwrap_or_default();
             let guid = Format::Guid.tidy(own.split('/').next().unwrap_or_default());
             if is_guid(&guid) {
                 // A folder can have several files, but a GUID only belongs to one of them.
-                let is_new = guids.insert(guid.clone());
-                let content = self.files.get(&path);
-                let guid = if is_new {
-                    guid
-                } else {
-                    self.guid_of(&path, content.as_ref())
-                };
-                self.documents.insert(path.to_lowercase(), guid.clone());
+                let guid = guids.insert(guid.clone()).then_some(guid);
                 // Only BCF 3.0 requires a name.
                 let has_name = own.contains('/') || self.version == Version::V3_0;
-                let name = own.rsplit('/').next().filter(|_| has_name);
-                let name = name.unwrap_or_default().to_owned();
-                list.children.push(document_of(&guid, &name, content));
+                self.add_document(&path, guid, has_name);
             }
         }
-        self.root.children.push(info);
         Ok(())
     }
 
@@ -175,7 +167,7 @@ impl Archive {
         }
         self.references(topic, folder);
         self.viewpoints(&mut markup, folder)?;
-        self.keep(&mut markup, folder);
+        self.keep(&markup, folder);
         // Without a folder of its own, all files would be those of the topic.
         if folder != self.folder {
             for path in self.files.rest_in(folder) {
@@ -195,14 +187,14 @@ impl Archive {
             let Some(target) = reference.take("ReferencedDocument") else {
                 continue;
             };
-            let path = resolve(folder, &target.text);
+            let path = self.locate(folder, &target.text);
             let name = path.rsplit('/').next().unwrap_or_default();
             let name = Format::Guid.tidy(name);
             let documents = self.path("Documents").to_lowercase();
             let is_document = parent(&path).to_lowercase() == documents && is_guid(&name);
             let guid = if is_document {
                 name
-            } else if (reference.child("@isExternal")).is_some_and(legacy::is_true)
+            } else if reference.child("@isExternal").and_then(Element::flag) == Some(true)
                 || target.text.trim().is_empty()
                 || !self.files.contain(&path)
             {
@@ -221,14 +213,20 @@ impl Archive {
     /// The GUID of the document with the file at `path`, which is added to the documents if it is
     /// not one of them yet.
     fn document(&mut self, path: &str) -> String {
-        if let Some(guid) = self.documents.get(&path.to_lowercase()) {
-            return guid.clone();
-        }
+        let known = self.documents.get(&path.to_lowercase()).cloned();
+        known.unwrap_or_else(|| self.add_document(path, None, true))
+    }
+
+    /// Adds the file at `path` to the documents and returns its GUID.
+    fn add_document(&mut self, path: &str, guid: Option<String>, has_name: bool) -> String {
         let content = self.files.get(path);
-        let guid = self.guid_of(path, content.as_ref());
+        let guid = guid.unwrap_or_else(|| self.guid_of(path, content.as_ref()));
         self.documents.insert(path.to_lowercase(), guid.clone());
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let document = document_of(&guid, name, content);
+        let name = path.rsplit('/').next().filter(|_| has_name);
+        let name = Element::with_text("Filename", name.unwrap_or_default().to_owned());
+        let own = Element::with_text("@Guid", guid.clone());
+        let content = content.map(content_of);
+        let document = Element::with_children("Document", [own, name].into_iter().chain(content));
         let documents = self.root.descend(&["DocumentInfo", "Documents"]);
         documents.children.push(document);
         guid
@@ -253,29 +251,25 @@ impl Archive {
 
     /// Keeps the files that not only references to documents lead to, but also those to models
     /// or data, or an address. These do not change when a file becomes a document.
-    fn keep(&mut self, markup: &mut Element, folder: &str) {
-        let mut own: Vec<_> = markup.child("Header").into_iter().collect();
-        let mut named = Vec::new();
-        while let Some(element) = own.pop() {
-            own.extend(
-                element
-                    .children
-                    .iter()
-                    .filter(|it| it.is("Files") || it.is("File")),
-            );
-            named.extend(element.text_of("Reference").map(str::to_owned));
-        }
-        let snippet = markup.child("Topic").and_then(|it| it.child("BimSnippet"));
-        let snippet = snippet.and_then(|it| it.text_of("Reference"));
-        named.extend(snippet.map(str::to_owned));
-        if let Some(topic) = markup.child_mut("Topic") {
-            let references = children(topic, "DocumentReferences").into_iter();
-            named.extend(references.filter_map(|it| it.text_of("Url").map(str::to_owned)));
-        }
-        for path in named.iter().map(|path| resolve(folder, path)) {
-            if self.documents.contains_key(&path.to_lowercase()) {
-                self.files.keep(&path);
+    fn keep(&mut self, element: &Element, folder: &str) {
+        if element.is("Reference") || element.is("Url") {
+            let path = self.locate(folder, &element.text);
+            if folder != self.folder && inside(folder, &path).is_some() {
+                self.keep_document(&path);
+            } else {
+                // The file can still become a document of a later topic.
+                self.named.push(path);
             }
+        }
+        // The references of bitmaps are in the files of the viewpoints.
+        let own = element.children.iter();
+        own.filter(|it| !it.is("VisualizationInfo"))
+            .for_each(|it| self.keep(it, folder));
+    }
+
+    fn keep_document(&mut self, path: &str) {
+        if self.documents.contains_key(&path.to_lowercase()) {
+            self.files.keep(path);
         }
     }
 
@@ -298,23 +292,12 @@ impl Archive {
             let snapshots = [format!("{stem}.png"), format!("{stem}.jpg")];
             let mut snapshots = snapshots.into_iter();
             let snapshot = snapshots.find(|it| self.files.is_unused(&resolve(folder, it)));
-            let mut viewpoint = Element::new("Viewpoints");
             let file = Element::with_text("Viewpoint", name.to_owned());
             let snapshot = snapshot.map(|it| Element::with_text("Snapshot", it));
-            viewpoint
-                .children
-                .extend([file].into_iter().chain(snapshot));
+            let children = [file].into_iter().chain(snapshot);
+            let mut viewpoint = Element::with_children("Viewpoints", children);
             self.viewpoint(&mut viewpoint, folder)?;
-            // A field is only read from one place, so all viewpoints have to be in the same.
-            if self.version == Version::V3_0 && markup.child("Viewpoints").is_none() {
-                viewpoint.name = "ViewPoint".into();
-                markup
-                    .descend(&["Topic", "Viewpoints"])
-                    .children
-                    .push(viewpoint);
-            } else {
-                markup.children.push(viewpoint);
-            }
+            markup.children.push(viewpoint);
         }
         Ok(())
     }
@@ -342,18 +325,37 @@ impl Archive {
         Ok(())
     }
 
-    /// Adds the content of the file that the text of an element names. Its path should start in
-    /// the folder of the topic, but some start in that of the archive.
+    /// The path of the file that a file in `folder` refers to. It should start in this folder, but
+    /// some start in that of the archive.
+    fn locate(&self, folder: &str, reference: &str) -> String {
+        let (own, other) = (resolve(folder, reference), self.path(reference));
+        if !self.files.contain(&own) && self.files.contain(&other) {
+            other
+        } else {
+            own
+        }
+    }
+
+    /// Adds the content of the file that the text of an element names.
     fn fill(&mut self, element: Option<&mut Element>, folder: &str) {
         if let Some(element) = element {
-            let data = self.files.get(&resolve(folder, &element.text));
-            let data = data.or_else(|| self.files.get(&self.path(&element.text)));
-            element.data = data;
+            element.data = self.files.get(&self.locate(folder, &element.text));
         }
     }
 
     /// Adds the files that no other part of the document has.
     fn rest(&mut self) {
+        let documents = self.path("Documents");
+        for path in mem::take(&mut self.named) {
+            // BCF does not allow additional files in the folders of documents and topics.
+            let own = inside(&documents, &path).and_then(|it| it.split('/').next());
+            let is_document = own.is_some_and(|it| is_guid(&Format::Guid.tidy(it)));
+            let mut folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+            let is_topic = folders.any(|it| self.files.contain(&format!("{it}/markup.bcf")));
+            if !is_document && !is_topic {
+                self.keep_document(&path);
+            }
+        }
         let files = self.files.rest().map(|(path, data)| {
             let own = inside(&self.folder, path).unwrap_or(path);
             file_of(own, data.clone())
@@ -367,17 +369,6 @@ fn content_of(data: Data) -> Element {
 }
 
 fn file_of(path: &str, data: Data) -> Element {
-    let mut file = Element::new("File");
     let path = Element::with_text("@Path", path.to_owned());
-    file.children = vec![path, content_of(data)];
-    file
-}
-
-fn document_of(guid: &str, name: &str, content: Option<Data>) -> Element {
-    let mut document = Element::new("Document");
-    let guid = Element::with_text("@Guid", guid.to_owned());
-    let name = Element::with_text("Filename", name.to_owned());
-    document.children = vec![guid, name];
-    document.children.extend(content.map(content_of));
-    document
+    Element::with_children("File", [path, content_of(data)])
 }

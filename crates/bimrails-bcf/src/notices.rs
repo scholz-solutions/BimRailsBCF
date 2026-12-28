@@ -8,10 +8,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::format::{Format, image_type, is_guid, wrong_char};
-use crate::model::{ArchiveFile, Bitmap, Comment, Document, Topic, Viewpoint};
-use crate::node::{Leaf, Node, Path, filled, present};
+use crate::model::{ArchiveFile, Bitmap, Document, Topic, Viewpoint};
+use crate::node::{Leaf, Node, Path, filled, guid, present};
 use crate::rules::{self, Clause, Cx, Member, holds};
-use crate::{Data, Number, Version};
+use crate::{Number, Version};
 
 /// Something in a document that a person should look at.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -35,7 +35,7 @@ pub enum NoticeKind {
     Missing,
     /// The value is not as it has to be, e.g. a color such as `red`.
     Malformed,
-    /// The version of BCF does not allow the value here.
+    /// The version of BCF does not allow the value here, or uses the name or path itself.
     NotAllowed,
     /// Another part of the document has the same identifier or path.
     Repeated,
@@ -82,8 +82,8 @@ impl Document {
     /// Returns what is missing or wrong in the document, by the schemas of its version and by the
     /// documentation of BCF.
     ///
-    /// Notices that prevent writing are about files that would not be valid. All others are only
-    /// for information.
+    /// Notices that prevent writing are about files that would break the schemas, a binding rule
+    /// of the documentation, or the archive. All others are only for information.
     ///
     /// The library does not know the models, so it says nothing about GUIDs of components that do
     /// not exist there. It also does not check whether topics only use the types, statuses and
@@ -108,27 +108,28 @@ impl Document {
     #[must_use]
     pub fn notices(&self) -> Vec<Notice> {
         let mut search = Search {
-            document: self,
+            version: self.version,
+            documents: guids(&self.documents),
             notices: Vec::new(),
         };
         search.node(self, &Path::Document);
-        search.identifiers();
-        search.files();
         search.notices
     }
 }
 
 /// The notices found so far.
-struct Search<'a> {
-    document: &'a Document,
+struct Search {
+    version: Version,
+    /// The GUIDs of the documents.
+    documents: HashSet<String>,
     notices: Vec<Notice>,
 }
 
-impl Search<'_> {
+impl Search {
     fn node(&mut self, node: &dyn Node, path: &Path<'_>) {
         let present = present(node);
         let cx = &Cx {
-            version: self.document.version,
+            version: self.version,
             fields: &present,
         };
         for (member, slot) in node.parts() {
@@ -147,18 +148,18 @@ impl Search<'_> {
                     match value.leaf() {
                         Some(Leaf::Text(text)) => self.text(text, member, path, cx),
                         Some(Leaf::Number(number)) => self.number(number, member, path, cx),
+                        Some(Leaf::Data(data)) => self.image(data, node, path),
                         Some(_) => {}
                         None => self.node(value, path),
                     }
                 }
             }
         }
-        let own: &dyn Any = node;
-        if let Some(viewpoint) = own.downcast_ref::<Viewpoint>() {
-            self.image(viewpoint.snapshot.as_ref(), &Path::Field(path, "snapshot"));
-        } else if let Some(bitmap) = own.downcast_ref::<Bitmap>() {
-            // Its file names the type of the image, so another one would not be valid.
-            self.image(bitmap.image.as_ref(), &Path::Field(path, "image"));
+        let node: &dyn Any = node;
+        if let Some(document) = node.downcast_ref::<Document>() {
+            self.document(document);
+        } else if let Some(topic) = node.downcast_ref::<Topic>() {
+            self.topic(topic, path);
         }
     }
 
@@ -183,63 +184,87 @@ impl Search<'_> {
         self.add(path, NoticeKind::Malformed, true, text);
     }
 
-    fn image(&mut self, image: Option<&Data>, path: &Path<'_>) {
-        if image.is_some_and(|it| !it.is_empty() && image_type(it).is_none()) {
-            let is_bitmap = matches!(path, Path::Field(_, "image"));
+    /// Checks the content of a file in a value of the type `holder`.
+    fn image(&mut self, data: &[u8], holder: &dyn Any, path: &Path<'_>) {
+        // The file of a bitmap names the type of its image, so another one would not be valid.
+        let is_bitmap = holder.is::<Bitmap>();
+        if (is_bitmap || holder.is::<Viewpoint>()) && image_type(data).is_none() {
             let text = "must be an image as PNG or JPEG";
             self.add(path, NoticeKind::Malformed, is_bitmap, text);
         }
     }
 
-    /// Finds identifiers that occur twice, and those that no part has.
-    fn identifiers(&mut self) {
-        let document = self.document;
-        let topics = document.topics.iter().map(|it| &it.guid);
-        self.repeated(topics, &Path::Field(&Path::Document, "topics"), true);
-        let documents = Path::Field(&Path::Document, "documents");
-        let own = document.documents.iter().map(|it| &it.guid);
-        let own = self.repeated(own, &documents, true);
-        for (number, topic) in document.topics.iter().enumerate() {
-            let path = &Path::Field(&Path::Document, "topics");
-            let path = &Path::Number(path, number);
-            self.topic(topic, path, &own);
+    /// Compares the topics, the documents and the files with each other.
+    fn document(&mut self, document: &Document) {
+        let field = |name| Path::Field(&Path::Document, name);
+        self.repeated(&document.topics, &field("topics"), true);
+        self.repeated(&document.documents, &field("documents"), true);
+        let topics = guids(&document.topics);
+        self.paths(&document.files, &field("files"), |path| {
+            match path.split('/').collect::<Vec<_>>()[..] {
+                [.., "markup.bcf"] => true,
+                // BCF 3.0 has the file `extensions.xml` instead, which is always written.
+                ["extensions.xsd"] => document.version == Version::V2_1,
+                ["documents"] => !document.documents.is_empty(),
+                ["documents", guid, ..] if is_guid(guid) => true,
+                [folder, ..] if topics.contains(folder) => true,
+                [name] => RESERVED.contains(&name),
+                _ => false,
+            }
+        });
+        // The names of documents are only in the paths of BCF 2.1.
+        let documents = document.documents.iter().enumerate();
+        for (number, file) in documents.filter(|_| document.version == Version::V2_1) {
+            let name = file.filename.as_deref().unwrap_or_default();
+            if name.trim().eq_ignore_ascii_case("markup.bcf") {
+                let path = &field("documents");
+                let path = &Path::Number(path, number);
+                let path = &Path::Field(path, "filename");
+                let text = "BCF uses this name for another part of the document";
+                self.add(path, NoticeKind::NotAllowed, true, text);
+            }
         }
     }
 
-    fn topic(&mut self, topic: &Topic, path: &Path<'_>, documents: &HashSet<String>) {
-        let comments = &Path::Field(path, "comments");
-        let own = topic.comments.iter().map(|it| &it.guid);
-        self.repeated(own, comments, false);
-        let own = topic.viewpoints.iter().map(|it| &it.guid);
-        let viewpoints = self.repeated(own, &Path::Field(path, "viewpoints"), false);
-        for (number, Comment { viewpoint_guid, .. }) in topic.comments.iter().enumerate() {
-            let path = &Path::Number(comments, number);
-            let path = &Path::Field(path, "viewpoint_guid");
-            let text = "the topic has no viewpoint with this GUID";
-            self.resolved(viewpoint_guid.as_ref(), &viewpoints, path, text);
+    /// Compares the parts of a topic with each other and with the documents.
+    fn topic(&mut self, topic: &Topic, path: &Path<'_>) {
+        let field = |name| Path::Field(path, name);
+        self.repeated(&topic.comments, &field("comments"), false);
+        self.repeated(&topic.viewpoints, &field("viewpoints"), false);
+        let viewpoints = guids(&topic.viewpoints);
+        for (number, comment) in topic.comments.iter().enumerate() {
+            if is_unresolved(comment.viewpoint_guid.as_ref(), &viewpoints) {
+                let path = &field("comments");
+                let path = &Path::Number(path, number);
+                let path = &Path::Field(path, "viewpoint_guid");
+                let text = "the topic has no viewpoint with this GUID";
+                self.add(path, NoticeKind::Unresolved, false, text);
+            }
         }
-        let references = &Path::Field(path, "document_references");
         for (number, reference) in topic.document_references.iter().enumerate() {
-            let path = &Path::Number(references, number);
-            let path = &Path::Field(path, "document_guid");
-            let text = "the document has no file with this GUID";
-            self.resolved(reference.document_guid.as_ref(), documents, path, text);
+            if is_unresolved(reference.document_guid.as_ref(), &self.documents) {
+                let path = &field("document_references");
+                let path = &Path::Number(path, number);
+                let path = &Path::Field(path, "document_guid");
+                let text = "the document has no file with this GUID";
+                self.add(path, NoticeKind::Unresolved, false, text);
+            }
         }
+        self.paths(&topic.files, &field("files"), |path| {
+            match path.rsplit_once('/') {
+                Some((_, name)) => name == "markup.bcf",
+                None => path == "markup.bcf" || path.strip_suffix(".bcfv").is_some(),
+            }
+        });
     }
 
-    /// Finds the values at `path` that have the GUID of an earlier one. Returns all GUIDs.
-    fn repeated<'g>(
-        &mut self,
-        guids: impl Iterator<Item = &'g Option<String>>,
-        path: &Path<'_>,
-        prevents_writing: bool,
-    ) -> HashSet<String> {
+    /// Finds the values at `path` that have the GUID of an earlier one.
+    fn repeated(&mut self, parts: &[impl Node], path: &Path<'_>, prevents_writing: bool) {
         let mut first = HashMap::new();
-        for (number, guid) in guids.enumerate() {
-            let Some(guid) = guid.as_deref().filter(|it| !it.trim().is_empty()) else {
+        for (number, part) in parts.iter().enumerate() {
+            let Some(guid) = guid(part).map(|it| Format::Guid.tidy(it)) else {
                 continue;
             };
-            let guid = Format::Guid.tidy(guid);
             if let Some(first) = first.get(&guid) {
                 let text = format!("{path}[{first}] has the same GUID");
                 let path = &Path::Number(path, number);
@@ -249,49 +274,9 @@ impl Search<'_> {
                 first.insert(guid, number);
             }
         }
-        first.into_keys().collect()
-    }
-
-    fn resolved(
-        &mut self,
-        guid: Option<&String>,
-        known: &HashSet<String>,
-        path: &Path<'_>,
-        text: &str,
-    ) {
-        if guid.is_some_and(|it| !it.trim().is_empty() && !known.contains(&Format::Guid.tidy(it))) {
-            self.add(path, NoticeKind::Unresolved, false, text);
-        }
     }
 
     /// Finds files whose path another file or folder has, or one that `to_bcf` writes itself.
-    fn files(&mut self) {
-        let document = self.document;
-        let topics = document.topics.iter().filter_map(|it| it.guid.as_deref());
-        let topics: HashSet<_> = topics.map(|it| Format::Guid.tidy(it)).collect();
-        let is_reserved = |path: &str| match path.split('/').collect::<Vec<_>>()[..] {
-            [.., "markup.bcf"] => true,
-            // BCF 3.0 has the file `extensions.xml` instead, which is always written.
-            ["extensions.xsd"] => document.version == Version::V2_1,
-            ["documents"] => !document.documents.is_empty(),
-            ["documents", guid, ..] if is_guid(guid) => true,
-            [folder, ..] if topics.contains(folder) => true,
-            [name] => RESERVED.contains(&name),
-            _ => false,
-        };
-        let path = &Path::Field(&Path::Document, "files");
-        self.paths(&document.files, path, is_reserved);
-        for (number, topic) in document.topics.iter().enumerate() {
-            let path = &Path::Field(&Path::Document, "topics");
-            let path = &Path::Number(path, number);
-            let is_reserved = |path: &str| match path.rsplit_once('/') {
-                Some((_, name)) => name == "markup.bcf",
-                None => path == "markup.bcf" || path.strip_suffix(".bcfv").is_some(),
-            };
-            self.paths(&topic.files, &Path::Field(path, "files"), is_reserved);
-        }
-    }
-
     fn paths(
         &mut self,
         files: &[ArchiveFile],
@@ -343,6 +328,17 @@ impl Search<'_> {
             text: text.into(),
         });
     }
+}
+
+/// Whether a GUID refers to something that is not known.
+fn is_unresolved(guid: Option<&String>, known: &HashSet<String>) -> bool {
+    guid.is_some_and(|it| !it.is_blank() && !known.contains(&Format::Guid.tidy(it)))
+}
+
+/// The GUIDs of the values in a list, as they are written.
+fn guids(parts: &[impl Node]) -> HashSet<String> {
+    let guids = parts.iter().filter_map(|it| guid(it));
+    guids.map(|it| Format::Guid.tidy(it)).collect()
 }
 
 /// The files outside of folders that `to_bcf` writes, or that another version has.

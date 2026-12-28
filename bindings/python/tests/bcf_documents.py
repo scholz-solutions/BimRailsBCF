@@ -5,12 +5,13 @@ independently of the model of the library.
 """
 
 import io
+import posixpath
 import zipfile
 from functools import cache
 from typing import Any, TypeAlias
 
 from bcf_schema import Schemas
-from bcf_xml import EXTENSIONS, GUIDS, XS, Files, is_blank
+from bcf_xml import EXTENSIONS, GUIDS, XS, Files
 from hypothesis import strategies as st
 from lxml import etree
 from xmlschema.validators import XsdElement, XsdGroup
@@ -22,7 +23,7 @@ Component: TypeAlias = Any
 VERSIONS = ["2.0", "2.1", "3.0"]
 
 # How much of its optional content an element gets, in tenths.
-FILL = st.sampled_from([1, 5, 8])
+FILL = st.sampled_from([3, 6, 9])
 
 # Characters of XML 1.0, with a preference for those with a special meaning.
 TEXT = st.text(
@@ -34,23 +35,23 @@ TEXT = st.text(
     ),
     max_size=8,
 )
-WORDS = TEXT.filter(lambda it: not is_blank(it))
+# Texts that are not blank. A filter would give up more often the larger a document is.
+WORDS = st.tuples(TEXT, st.sampled_from("a0&<ä€😀"), TEXT).map("".join)
 SPACE = st.sampled_from(["", "", "", " ", "\n\t"])
 
 DATES = st.builds(
     "{}{}{}".format,
     st.datetimes().map(lambda it: it.replace(microsecond=0).isoformat()),
-    st.sampled_from(["", ".5", ".1234567"]),
+    st.sampled_from(["", ".5", ".05", ".1234567"]),
     st.sampled_from(["", "Z", "+01:00", "-14:00"]),
 )
 INTEGERS = st.integers(-(2**31), 2**31 - 1).map(str) | st.sampled_from(["007", "+5"])
 FLOATS = st.floats(allow_nan=False, allow_infinity=False).map(repr)
 NUMBERS = st.sampled_from(["0", "-1.50", "+2", ".5", "5.", "1E3", "1.5e-3"]) | FLOATS
-# The values with limits in one of the versions.
-LIMITED = {
-    "AspectRatio": st.sampled_from(["1", "1.7777777777777777", "5E-1"]),
-    "FieldOfView": st.sampled_from(["45", "60.0", "5.5E1"]),
-}
+# The values with limits. BCF 2.1 only allows angles from 45 to 60 degrees.
+RATIOS = st.sampled_from(["1", "1.7777777777777777", "5E-1", "5e-324", "1e300"])
+ANGLES = st.sampled_from(["45", "60.0", "5.5E1"])
+WIDE_ANGLES = ANGLES | st.sampled_from(["1e-9", "90", "179.9"])
 IFC_GUIDS = st.text(
     "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$",
     min_size=22,
@@ -66,14 +67,14 @@ OTHERS = ["models/walls.ifc", "readme.txt", "Documents/plan.pdf", "ä/b c.txt"]
 INSIDE = ["part.ifc", "sub/a.png", "extra.png", "snapshot.png", "bitmap.jpg"]
 # Files that a topic refers to, by their paths in the archive, and an address.
 FOLDER = "Documents/0B9C2F5E-3D0F-4C57-A6D5-6A2A3A5F8C11"
-PLANS = [
-    "plan 1.pdf",
-    "docs/grün.pdf",
-    "Documents/a.PDF",
-    f"{FOLDER}/a.pdf",
-    f"{FOLDER}/b.pdf",
-]
+PLANS = ["plan 1.pdf", "docs/grün.pdf", "Documents/a.PDF"]
+PLANS += [f"{FOLDER}/a.pdf", f"{FOLDER}/b.pdf"]
 ADDRESSES = ["https://a.example/b?c=d&e", "../missing.pdf", "urn:ä b"]
+
+
+def joined(*parts: list[str]) -> st.SearchStrategy[str]:
+    """One text of each list, one after another."""
+    return st.tuples(*map(st.sampled_from, parts)).map("".join)
 
 
 @cache
@@ -99,6 +100,14 @@ def _values(simple: Component) -> st.SearchStrategy[str]:
     return st.builds("{}{}{}".format, SPACE, texts, SPACE)
 
 
+def _is_list(part: Component) -> bool:
+    """Whether an element only contains the values of a list."""
+    if part.type.is_simple() or part.attributes:
+        return False
+    content = [*part.type.content]
+    return len(content) == 1 and content[0].max_occurs is None
+
+
 class _Builder:
     """Draws the files of one archive. The entry point is `archive`."""
 
@@ -119,12 +128,10 @@ class _Builder:
     def root(self, tag: str) -> etree._Element:
         """The root element of a file, by its schema."""
         node = etree.Element(tag)
-        self.element(node, self.schemas.root(self.version, tag))
+        self.element(node, self.schemas.root(self.version, tag), self.draw(FILL))
         return node
 
-    def element(self, node: etree._Element, declaration: Component) -> None:
-        # Some elements are almost complete, so that all their parts occur together.
-        fill = self.draw(FILL)
+    def element(self, node: etree._Element, declaration: Component, fill: int) -> None:
         for name, attribute in declaration.attributes.items():
             if attribute.use == "required" or self.some(fill):
                 node.set(name, self.value(name, attribute.type))
@@ -140,7 +147,11 @@ class _Builder:
             return self.draw(IFC_GUIDS)
         if name == "Color" and simple.patterns:
             return self.draw(st.sampled_from(["FF0000", "80FF0000", "00FF7F"]))
-        return self.draw(LIMITED[name] if name in LIMITED else _values(simple))
+        if name == "AspectRatio":
+            return self.draw(RATIOS)
+        if name == "FieldOfView":
+            return self.draw(WIDE_ANGLES if self.version == "3.0" else ANGLES)
+        return self.draw(_values(simple))
 
     def group(self, node: etree._Element, group: Component, fill: int) -> None:
         for _ in range(self.occurrences(group, fill)):
@@ -153,9 +164,14 @@ class _Builder:
                     continue
                 assert isinstance(part, XsdElement)
                 for _ in range(self.occurrences(part, fill)):
-                    self.element(etree.SubElement(node, str(part.name)), part)
+                    # Some elements are almost complete, so that all their parts occur
+                    # together.
+                    own = fill if _is_list(part) else self.draw(FILL)
+                    self.element(etree.SubElement(node, str(part.name)), part, own)
 
     def occurrences(self, part: Component, fill: int) -> int:
+        # An empty list says nothing.
+        fill = 9 if isinstance(part, XsdElement) and _is_list(part) else fill
         count = part.min_occurs
         limit = count + 2
         if part.max_occurs is not None:
@@ -175,9 +191,11 @@ class _Builder:
         elif self.some(5):
             self.project()
         documents = self.documents() if self.version == "3.0" else []
-        guids = self.draw(st.lists(self.guids, max_size=2, unique_by=str.lower))
-        for guid in guids:
+        guids = st.lists(self.guids, min_size=2, max_size=2, unique_by=str.lower)
+        for guid in self.draw(guids)[: self.draw(st.sampled_from([0, 1, 1, 1, 2, 2]))]:
             self.topic(guid, documents)
+        for path in [it for it in self.files if it.endswith("/markup.bcf")]:
+            self.named(posixpath.dirname(path))
         for path in self.draw(st.lists(st.sampled_from(OTHERS), unique=True)):
             self.files[path] = self.draw(st.binary(max_size=3))
         return self.files
@@ -236,6 +254,17 @@ class _Builder:
         for name in self.draw(st.lists(st.sampled_from(INSIDE), unique=True)):
             self.files[f"{folder}/{name}"] = self.draw(st.binary(max_size=3))
 
+    def named(self, folder: str) -> None:
+        """Lets some models and snippets of a topic be files that other parts have too."""
+        images = [it for it in self.files if it.startswith(f"{folder}/image ")]
+        files = [posixpath.basename(it) for it in images]
+        plans = [it for it in PLANS if it in self.files]
+        # Some programs start these paths at that of the archive.
+        files += [*plans, *(f"../{it}" for it in plans)]
+        for node in self.files[f"{folder}/markup.bcf"].iter("Reference"):
+            if files and self.some(5):
+                node.text = self.draw(st.sampled_from(files))
+
     def comment(self, node: etree._Element, viewpoints: list[str]) -> None:
         viewpoint = node.find("Viewpoint")
         if viewpoint is not None and viewpoints and self.some(8):
@@ -262,7 +291,7 @@ class _Builder:
         target = node.find("ReferencedDocument")
         if target is None:
             return
-        target.text = self.draw(st.sampled_from([*ADDRESSES, "", *PLANS]))
+        target.text = self.draw(st.sampled_from([*PLANS, *PLANS, "", *ADDRESSES]))
         if target.text in PLANS:
             self.files.setdefault(target.text, self.draw(st.binary(max_size=3)))
             target.text = f"../{target.text}"

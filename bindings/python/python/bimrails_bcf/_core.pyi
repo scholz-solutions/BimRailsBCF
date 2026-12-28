@@ -545,8 +545,9 @@ class Document:
 
         Returns:
             The new document, and the conflicts. A conflict is a difference from the value that
-            was left out to the one that counts. Its path is that in the new document, except for the
-            index of a value that was left out of a list. The new values of `modified_date` and `modified_author` are no conflicts.
+            was left out to the one that counts. Its path is that in the new document, except for
+            the index of a value that was left out of a list. The new values of `modified_date` and
+            `modified_author` are no conflicts.
 
         Raises:
             Error: The documents have different versions. `convert` one of them first.
@@ -573,13 +574,13 @@ class Document:
         Writes the document as a BCF file of its version.
 
         The XML in it is valid by the schemas of BCF. `notices` says what prevents that. `from_bcf`
-        reads the same document again, except for texts that are blank or get another form, as
-        described there.
+        reads the same document again, except that blank texts are missing and some texts get the
+        form that BCF asks for, e.g. a GUID in upper case.
 
         The XML follows Canonical XML 1.0, which is always in UTF-8. The same document always
         results in the same bytes. The names of the files in the archive are made from the GUIDs.
         In BCF 2.1, the files of the first viewpoint of a topic are called `viewpoint.bcfv` and
-        `snapshot.png`, because some programs only read these.
+        `snapshot.png`, or `snapshot.jpg` for a JPEG, because some programs only read these.
 
         Raises:
             Error: One of the notices prevents writing. The error is the first of them.
@@ -890,7 +891,7 @@ class ModelFile:
     @property
     def ifc_spatial_structure_element(self, /) -> str | None:
         """
-        IFC GUID of the part of the building that the model contains, e.g. a storey.
+        IFC GUID of the part of the building that the topic is about, e.g. a storey.
         """
     @property
     def is_external(self, /) -> bool | None:
@@ -944,7 +945,7 @@ class Notice:
 
         - `missing`: The version of BCF requires the field.
         - `malformed`: The value is not as it has to be, e.g. a color such as `red`.
-        - `not allowed`: The version of BCF does not allow the value here.
+        - `not allowed`: The version of BCF does not allow the value here, or uses the name or path itself.
         - `repeated`: Another part of the document has the same identifier or path.
         - `unresolved`: The value refers to a part that the document does not have.
         - `left out`: The new version does not have the field, so the value was left out.
@@ -1437,17 +1438,18 @@ class Visibility:
     @property
     def openings_visible(self, /) -> bool | None:
         """
-        Whether openings are visible; `false` if missing.
+        Whether openings are visible. If missing, `false` in BCF 3.0 and undefined in BCF 2.1.
         """
     @property
     def space_boundaries_visible(self, /) -> bool | None:
         """
-        Whether the boundaries of spaces are visible; `false` if missing.
+        Whether the boundaries of spaces are visible. If missing, `false` in BCF 3.0 and undefined
+        in BCF 2.1.
         """
     @property
     def spaces_visible(self, /) -> bool | None:
         """
-        Whether spaces are visible; `false` if missing.
+        Whether spaces are visible. If missing, `false` in BCF 3.0 and undefined in BCF 2.1.
         """
 
 def _edit(within: Any, kind: type, change: Any) -> Any:

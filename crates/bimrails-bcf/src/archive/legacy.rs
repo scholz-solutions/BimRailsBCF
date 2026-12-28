@@ -69,9 +69,11 @@ fn upgrade_components(components: &mut Element) {
     let (mut selected, mut visible, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
     for mut component in own {
         let color = component.take("@Color").map(|it| it.text);
-        let is_selected = component.take("@Selected").is_some_and(|it| is_true(&it));
+        let is_selected = component.take("@Selected").and_then(|it| it.flag()) == Some(true);
         let color = color.filter(|it| !it.trim().is_empty());
-        let is_visible = component.take("@Visible").is_none_or(|it| is_true(&it));
+        let is_visible = component
+            .take("@Visible")
+            .is_none_or(|it| it.flag() == Some(true));
         // The documentation of BCF 2.0: what is selected or has a color is visible.
         let is_visible = is_visible || is_selected || color.is_some();
         if let Some(color) = color {
@@ -90,11 +92,7 @@ fn upgrade_components(components: &mut Element) {
             hidden.push(component);
         }
     }
-    let list = |name: &'static str, children| Element {
-        children,
-        ..Element::new(name)
-    };
-    // Also from there: if there are hidden components, all others are visible.
+    // The documentation of BCF 2.0: if there are hidden components, all others are visible.
     // Otherwise only those that are listed are visible.
     let (default, exceptions) = if hidden.is_empty() {
         ("false", visible)
@@ -102,16 +100,13 @@ fn upgrade_components(components: &mut Element) {
         ("true", hidden)
     };
     let default = Element::with_text("@DefaultVisibility", default.to_owned());
-    let visibility = list("Visibility", vec![default, list("Exceptions", exceptions)]);
+    let exceptions = Element::with_children("Exceptions", exceptions);
+    let visibility = Element::with_children("Visibility", [default, exceptions]);
     let colors = colors.into_iter().map(|(color, mut children)| {
         children.push(Element::with_text("@Color", color));
-        list("Color", children)
+        Element::with_children("Color", children)
     });
-    let coloring = list("Coloring", colors.collect());
-    (components.children).extend([list("Selection", selected), visibility, coloring]);
-}
-
-/// Whether an attribute is true. Some programs write it in another way than XML does.
-pub(super) fn is_true(attribute: &Element) -> bool {
-    matches!(attribute.text.trim(), "true" | "True" | "TRUE" | "1")
+    let coloring = Element::with_children("Coloring", colors);
+    let selection = Element::with_children("Selection", selected);
+    (components.children).extend([selection, visibility, coloring]);
 }

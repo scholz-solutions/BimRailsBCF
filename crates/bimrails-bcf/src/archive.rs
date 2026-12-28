@@ -6,7 +6,8 @@
 //!
 //! - `Version`, `ProjectInfo` and the other root elements next to each other
 //! - `VisualizationInfo` in the viewpoint that names its file
-//! - `Extensions` as in BCF 3.0, also for the schema `extensions.xsd` of BCF 2.1
+//! - `Extensions` with the values of the schema `extensions.xsd` of BCF 2.1, each named after its
+//!   type
 //! - `DocumentInfo` as in BCF 3.0 with the `Content` of the documents, also for BCF 2.1
 //! - `File` with `@Path` and `Content` for each file that nothing else describes
 
@@ -61,21 +62,21 @@ impl Document {
     /// Writes the document as a BCF file of its [`version`](Self::version).
     ///
     /// The XML in it is valid by the schemas of BCF. [`notices`](Self::notices) says what
-    /// prevents that. [`from_bcf`](Self::from_bcf) reads the same document again, except for
-    /// texts that are blank or get another form, as described there.
+    /// prevents that. [`from_bcf`](Self::from_bcf) reads the same document again, except that blank
+    /// texts are missing and some texts get the form that BCF asks for, e.g. a GUID in upper case.
     ///
     /// The XML is Canonical XML 1.0: UTF-8 without an XML declaration, empty elements as start and
     /// end tag, and sorted attributes in double quotes. The same document always results in the
     /// same bytes. The names of the files in the archive are made from the GUIDs. In BCF 2.1, the
-    /// files of the first viewpoint of a topic are called `viewpoint.bcfv` and `snapshot.png`,
-    /// because some programs only read these.
+    /// files of the first viewpoint of a topic are called `viewpoint.bcfv` and `snapshot.png`, or
+    /// `snapshot.jpg` for a JPEG, because some programs only read these.
     ///
     /// # Errors
     ///
     /// If one of the [`notices`](Self::notices) prevents writing. The error is the first of them.
     pub fn to_bcf(&self) -> Result<Vec<u8>, Error> {
-        let notices = self.notices().into_iter();
-        if let Some(notice) = notices.into_iter().find(|it| it.prevents_writing) {
+        let mut notices = self.notices().into_iter();
+        if let Some(notice) = notices.find(|it| it.prevents_writing) {
             return Err(Error::new(notice.path, notice.text));
         }
         write::write(self)
