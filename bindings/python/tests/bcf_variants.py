@@ -274,7 +274,11 @@ class Writer:
     def order(self, path: str, root: etree._Element) -> None:
         for node in root.iter():
             # Elements with the same name are in a list. Of two cameras, the first one counts.
-            names = [re.sub("(?i).*camera$", "camera", str(it.tag)) for it in node]
+            # Documents are in the order in which the topics mention them.
+            names = [
+                re.sub("(?i).*(camera|documentreference)s?$", r"\1", str(it.tag))
+                for it in node
+            ]
             queues = {it: [] for it in names}
             for it, name in zip([*node], names, strict=True):
                 queues[name].append(it)

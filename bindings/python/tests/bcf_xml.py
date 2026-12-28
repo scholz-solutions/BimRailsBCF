@@ -198,14 +198,14 @@ def _upgrade_status(markup: etree._Element) -> None:
     topic = markup.find("Topic")
     assert topic is not None
     names = {"Status": "TopicType", "VerbalStatus": "TopicStatus"}
-    if comments and not any(topic.get(it, "").strip() for it in names.values()):
+    if comments and all(is_blank(topic.get(it)) for it in names.values()):
         last = max(
             reversed(comments),
             key=lambda it: moment((it.findtext("Date") or "").strip()),
         )
         for name, own in names.items():
             if is_blank(topic.get(own)):
-                topic.set(own, (last.findtext(name) or "").strip())
+                topic.set(own, (last.findtext(name) or "").strip(XML_SPACE))
     for node in comments:
         _take(node, *names, "Topic", "ReplyToComment")
 
