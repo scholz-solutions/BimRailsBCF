@@ -40,7 +40,7 @@ You do not have to know these names. The library makes them when it writes a fil
 - `guid`, `title`, `creation_date` and `creation_author` are required, and in BCF 3.0 also `topic_type` and
   `topic_status`.
 - `topic_type`, `topic_status`, `priority`, `labels`, `assigned_to` and `stage` are texts. `extensions` lists the
-  ones that a project uses. No schema forbids others.
+  ones that a project uses. `notices` does not check whether the topics use them.
 - `server_assigned_id` is the number that a server shows to people. Only the server
   [sets it](https://github.com/buildingSMART/BCF-XML/blob/release_3_0/Documentation/README.md#topic).
 - `index` for the order of the topics is deprecated in BCF 3.0.
@@ -76,13 +76,13 @@ A viewpoint does not list every object. `visibility` works in
 [three steps](https://github.com/buildingSMART/BCF-XML/blob/release_3_0/Documentation/README.md#applying-visibility):
 
 1. `default_visibility` applies to all objects.
-2. `spaces_visible`, `space_boundaries_visible` and `openings_visible` decide about these three classes. They are
-   `false` if they are missing, so `default_visibility=True` alone does not show the spaces.
+2. `spaces_visible`, `space_boundaries_visible` and `openings_visible` decide about these three classes. In BCF 3.0,
+   they are `false` if they are missing, so `default_visibility=True` alone does not show the spaces.
 3. The opposite applies to the `exceptions`.
 
 | Goal | `default_visibility` | `exceptions` |
 | --- | --- | --- |
-| show everything | `True` | none |
+| show everything except for spaces, their boundaries and openings | `True` | none |
 | hide some objects | `True` | these objects |
 | show only some objects | `False` | these objects |
 
@@ -98,6 +98,7 @@ hide the walls in it, but a hidden curtain wall hides its parts.
 | `due_date`, `stage` | no | yes | yes |
 | `server_assigned_id` | no | no | yes |
 | empty texts | allowed | allowed | not allowed |
+| snapshot | PNG | PNG | PNG or JPEG |
 | GUIDs | upper or lower case | upper or lower case | lower case |
 | visible objects | an attribute of each object | default and exceptions | default and exceptions |
 | camera | none, one or both kinds | none, one or both kinds | exactly one |
@@ -136,14 +137,14 @@ table says something else.
 | A comment has a text or a viewpoint. | in BCF 3.0 |
 | A reference to a document has either a GUID or an address. | yes; in BCF 2.1 only if it has both |
 | The viewpoint of a comment and the document of a reference exist in the file. | no |
-| A snapshot is a PNG or JPEG. | no |
-| Additional files do not have the path of a part of BCF or of another file or folder, and no `:` in it (rule of the library). | yes |
+| A snapshot is a PNG or JPEG. In BCF 2.1, a JPEG is not reported, although its documentation only names PNG. | no |
+| Additional files do not have the path of a part of BCF or of another file or folder, and no `:` in it (rule of the library). The same applies to the names of documents in BCF 2.1. | yes |
 
 `notices` does not check these:
 
 | Rule | Why |
 | --- | --- |
-| The types, statuses, labels and people are in the `extensions`. | Schemas do not check it either, and a project may add a value later. |
+| The types, statuses, labels and people are in the `extensions`. | The project decides whether its lists are complete. In BCF 2.1, `extensions.xsd` is a schema, and a program that uses it rejects other values. |
 | The objects exist in the models. | The library does not read models. |
 | Related topics exist in the file. | They may be in another file. |
 | The direction and the up vector of a camera are not zero and not parallel. | not implemented |

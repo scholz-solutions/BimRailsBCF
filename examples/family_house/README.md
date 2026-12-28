@@ -9,8 +9,7 @@ just example
 ```
 
 This needs the [setup](../../CONTRIBUTING.md#setup) of the repository. [`house.py`](house.py) contains the
-topics, and [`__main__.py`](__main__.py) writes them to `output/`. The program stops with an error if the
-content of a file changes when it is read, or if a type of the library was not used.
+topics, and [`__main__.py`](__main__.py) writes them to `output/`.
 
 The topics are made up, and there are no models for them. The pictures have only one color.
 

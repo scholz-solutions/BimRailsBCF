@@ -35,7 +35,7 @@ test:
 fuzz examples="1000" *args:
     uv run pytest bindings/python --examples {{ examples }} {{ args }}
 
-# Write and check the BCF files for a family house
+# Write the BCF files for a family house
 example:
     uv run python examples/family_house
 

@@ -55,8 +55,6 @@ One topic for each clash quickly results in thousands. Group them, e.g. one topi
 | EIR, German AIA (Auftraggeber-Informationsanforderungen) | says which information the client needs | It can demand BCF and [its fields](#germany). |
 | BEP, German BAP (BIM-Abwicklungsplan) | describes how the contractor meets the EIR | It can say which types, statuses and labels the project uses, i.e. the `extensions` (our reading). |
 
-BCF is a standard of buildingSMART.
-
 ## Germany
 
 - The guide of the federal building authorities on
