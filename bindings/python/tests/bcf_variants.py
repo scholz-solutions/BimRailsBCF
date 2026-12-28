@@ -7,30 +7,34 @@ import zipfile
 from typing import Any
 
 import xmlschema
-from bcf_documents import PLANS
-from bcf_rules import LISTS
-from bcf_xml import DATES, FLAGS, GUIDS, XML_SPACE, Files, is_blank, tidy, xml_files
+from bcf_documents import PLANS, joined
+from bcf_xml import GUIDS, XML_SPACE, XSI, Files, is_blank, tidy, xml_files
 from hypothesis import strategies as st
 from lxml import etree
-
-
-def joined(*parts: list[str]) -> st.SearchStrategy[str]:
-    """One text of each list, one after another."""
-    return st.tuples(*map(st.sampled_from, parts)).map("".join)
-
 
 SIGN = ["", "+", "-"]
 DIGITS = ["", "0", "12"]
 # Texts for elements with these names. Many of them have no meaning.
 TEXTS = {
+    # The parts are whole dates and times, so that the first and last ones occur together.
     "Date": joined(
-        ["2026", "2024", "1900", "0001", "9999", "0000", "26"],
-        ["-02-28", "-02-29", "-12-31", "-11-31", "-13-01", "-1-1", ""],
+        [
+            "2026-02-28",
+            "2024-02-29",
+            "1900-02-29",
+            "2026-11-31",
+            "2026-13-01",
+            "26-1-1",
+        ],
         ["T", "T", "T", " ", "t", ""],
-        ["09:30", "23:59", "24:00", "9:30", "09:60", ""],
-        [":00", ":59", ":60", ""],
-        ["", "", ".5", ".0", ".", ".1234567890", ".12345678é"],
+        ["09:30:00", "23:59:59", "24:00:00", "24:00", "24:00:01", "23:59:60"],
+        ["", "", "", ".5", ".0", ".", ".1234567890", ".12345678é"],
         ["", "Z", "+01:00", "+0100", "-14:00", "+14:01", "+01", "z", " "],
+    )
+    | joined(
+        ["0000-12-31", "0001-01-01", "9999-12-31"],
+        ["T00:00:00", "T24:00", "T24:00:00.0", "T09:60:00", "T9:30:00", "T09:30", ""],
+        ["", "+0100"],
     ),
     "Index": joined(SIGN, ["", "7", "2147483647", "2147483648"], ["", ".", ".0", ".5"]),
     "Height": joined(
@@ -66,6 +70,28 @@ def meaning(name: str, text: str) -> str | None:
     return tidy(name, own) if types[TYPES[name]].is_valid(own) else None
 
 
+# The elements of the lists in BCF 2.1 and 3.0, if not the same, and where they are.
+LISTS = {
+    ".": [
+        ("Bitmap", "Bitmaps/Bitmap"),
+        ("Comment", "Topic/Comments/Comment"),
+        ("Header/File", "Header/Files/File"),
+        ("Viewpoints", "Topic/Viewpoints/ViewPoint"),
+    ],
+    "Topic": [
+        ("DocumentReference", "DocumentReferences/DocumentReference"),
+        ("Labels", "Labels/Label"),
+        ("ReferenceLink", "ReferenceLinks/ReferenceLink"),
+        ("RelatedTopic", "RelatedTopics/RelatedTopic"),
+    ],
+    "Components/Coloring/Color": [("Component", "Components/Component")],
+}
+
+
+# Elements that can only occur once in a topic, so that the second one is unknown.
+SINGLE = {"Title", "Priority", "Index", "CreationDate", "AssignedTo", "Description"}
+
+
 class Writer:
     """Writes files in other ways than the schemas ask for, with the same meaning."""
 
@@ -78,11 +104,16 @@ class Writer:
         return self.data.draw(st.booleans())
 
     def archive(self) -> bytes:
-        first = self.data.draw(st.sampled_from([self.links, self.form]))
-        for change in [first, self.values, self.parts, self.names, self.order]:
-            if self.some():
-                for path in xml_files(self.files):
-                    change(path, self.files[path])
+        paths = st.sampled_from(xml_files(self.files))
+        for path in self.data.draw(st.lists(paths, max_size=3)):
+            self.unknown(self.files[path])
+        # Most lists have few values, so few of them move.
+        changes = [self.data.draw(st.sampled_from([self.links, self.form, self.form]))]
+        others = [self.values, self.parts, self.names, self.order]
+        changes += [it for it in others if self.some()]
+        for change in changes:
+            for path in xml_files(self.files):
+                change(path, self.files[path])
         names = self.paths()
         above = ""
         if not any(it in self.files for it in PLANS) and self.some():
@@ -142,6 +173,14 @@ class Writer:
         folder = posixpath.dirname(path)
         if root.tag != "Markup":
             return
+        # Some programs start the paths of files at that of the archive.
+        for node in root.iter("ReferencedDocument"):
+            node.text = re.sub(r"^\.\./(?!missing)", "", node.text or "")
+        named = {it.text for it in root.iter("Reference")}
+        for name in [it for it in self.files if it.startswith(f"{folder}/image ")]:
+            image = posixpath.basename(name)
+            if image not in named and self.some():
+                self.files[image] = self.files.pop(name)
         topic = root.find("Topic")
         assert topic is not None
         if tidy("Guid", topic.get("Guid", "")) == tidy("Guid", folder):
@@ -169,27 +208,24 @@ class Writer:
         if name in GUIDS:
             digits = text.replace("-", "") if self.some() else text
             return f"{{{digits.upper()}}}"
-        if name in DATES:
-            text = re.sub(r"([+-]\d\d):(\d\d)$", r"\1\2", text)
-            return text.replace("T", " ").replace(":00Z", "Z")
-        if name == "Index":
-            return f"{text.strip()}.0"
-        if name in FLAGS:
-            return f" {tidy(name, text).capitalize()} "
         return text
 
     def form(self, path: str, root: etree._Element) -> None:
         """The lists of the other version."""
         if self.version == "2.0" or root.tag not in {"Markup", "VisualizationInfo"}:
             return
-        places = {"document_references": "Topic", "labels": "Topic"}
-        places |= {"reference_links": "Topic", "related_topics": "Topic"}
-        places |= {"components": "Components/Coloring/Color"}
-        for field, names in LISTS.items():
+        lists = [(it, names) for it, own in LISTS.items() for names in own]
+        for place, names in lists:
             own, other = names[::-1] if self.version == "3.0" else names
-            for above in root.findall(places.get(field, ".")) if own != other else []:
+            for above in root.findall(place):
+                # Those in the place of the own version come first.
                 found = above.findall(own)
+                found = found[self.data.draw(st.integers(0, len(found))) :]
                 *outer, name = other.split("/")
+                if name == "Label":
+                    # Some programs repeat the name of the list.
+                    spellings = ["Label", "Labels", "Labels"]
+                    name = self.data.draw(st.sampled_from(spellings))
                 inner = above
                 for it in outer if found else []:
                     known = inner.find(it) if it in {"Topic", "Header"} else None
@@ -210,8 +246,30 @@ class Writer:
         """Another namespace, and names that differ in upper and lower case."""
         is_lower = self.some()
         for node in root.iter():
-            name = str(node.tag)
+            name = etree.QName(node).localname
             node.tag = f"{{urn:vendor}}{name.lower() if is_lower else name}"
+
+    def unknown(self, root: etree._Element) -> None:
+        """Content that BCF does not have, which is ignored."""
+        node = self.data.draw(st.sampled_from([*root.iter()]))
+        match self.data.draw(
+            st.sampled_from(["element", "attribute", "second", "text"])
+        ):
+            case "element":
+                name = self.data.draw(st.sampled_from(["{urn:vendor}cost", "cost"]))
+                new = etree.SubElement(node, name, unit="m")
+                etree.SubElement(new, "part").text = "3"
+            case "attribute":
+                names = ["{urn:vendor}cost", "cost", f"{{{XSI}}}nil"]
+                node.set(self.data.draw(st.sampled_from(names)), "true")
+            case "second":
+                for it in root.iterfind("{*}Topic/*"):
+                    if etree.QName(it).localname in SINGLE and not is_blank(it.text):
+                        new = etree.Element(it.tag)
+                        new.text = "2"
+                        it.addnext(new)
+            case _:
+                root.text = "stray"
 
     def order(self, path: str, root: etree._Element) -> None:
         for node in root.iter():

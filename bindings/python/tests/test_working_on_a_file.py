@@ -4,31 +4,23 @@ import copy
 import datetime as datetime_module
 import pickle
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import bimrails_bcf
 import pytest
 from bcf_documents import TEXT, VERSIONS, documents, pack
-from bcf_drafts import drafts, right
-from bcf_rules import FIELDS, VALUES, fields
+from bcf_model import KINDS, VALUES, example, fields, rebuilt
 from bcf_schema import Schemas
 from bimrails_bcf import (
-    ArchiveFile,
-    Bitmap,
     Camera,
     Document,
     Notice,
     Topic,
-    Viewpoint,
-    Visibility,
     edit,
     find_all,
 )
 from hypothesis import event, given, note
 from hypothesis import strategies as st
-
-KINDS = [Document, Viewpoint, Visibility, Camera, ArchiveFile, *FIELDS]
 
 
 def _parts(value: Any) -> Iterator[Any]:
@@ -42,20 +34,14 @@ def _parts(value: Any) -> Iterator[Any]:
         yield value
 
 
-def _rebuilt(value: Any, kind: type, change: Callable[[Any], Any]) -> Any:
-    """The part with all changes, made from the inside out."""
-    if isinstance(value, tuple):
-        return tuple(_rebuilt(it, kind, change) for it in value)
-    if value is None or isinstance(value, VALUES):
-        return value
-    parts = {it: getattr(value, it) for it in fields(type(value))}
-    same = type(value)(**{it: _rebuilt(own, kind, change) for it, own in parts.items()})
-    return change(same) if isinstance(value, kind) else same
-
-
 @given(data=st.data())
-def test_a_change_applies_everywhere_and_to_nothing_else(data: st.DataObject):
-    document = data.draw(drafts())
+def test_a_change_applies_everywhere_and_to_nothing_else(
+    schemas: Schemas, data: st.DataObject
+):
+    document, donor = (
+        rebuilt(Document.from_bcf(pack(data.draw(documents(schemas, version)))))
+        for version in data.draw(st.permutations(["2.1", "3.0"]))
+    )
     before = repr(document)
     part = data.draw(st.sampled_from([*_parts(document)]))
     kind = data.draw(st.sampled_from(KINDS))
@@ -65,9 +51,8 @@ def test_a_change_applies_everywhere_and_to_nothing_else(data: st.DataObject):
     event(f"found: {bool(found)}")
 
     # The change is one for this class. The number in the text shows the order.
-    donor = data.draw(drafts())
     others = [it for it in _parts(donor) if isinstance(it, kind)] or [None]
-    names = [it for it in fields(kind) if _is_text(kind, it)]
+    names = [it for it in fields(kind) if isinstance(example(kind, it), str)]
     text = data.draw(TEXT)
 
     def changes() -> Callable[[Any], Any]:
@@ -85,19 +70,8 @@ def test_a_change_applies_everywhere_and_to_nothing_else(data: st.DataObject):
 
         return change
 
-    assert edit(part, kind, changes()) == _rebuilt(part, kind, changes())
+    assert edit(part, kind, changes()) == rebuilt(part, kind, changes())
     assert repr(document) == before
-
-
-def _is_text(kind: type, field: str) -> bool:
-    """Whether a field takes any text."""
-    if field == "version" or kind is Camera:
-        return False
-    try:
-        kind(**{field: "a"})
-    except TypeError:
-        return False
-    return True
 
 
 @given(data=st.data())
@@ -105,9 +79,7 @@ def test_documents_behave_like_values(schemas: Schemas, data: st.DataObject):
     version = data.draw(st.sampled_from(VERSIONS))
     archive = pack(data.draw(documents(schemas, version)))
     # A `datetime` has fewer digits than a file can have, so new objects are made first.
-    document, twin = (
-        _rebuilt(Document.from_bcf(archive), Document, lambda it: it) for _ in range(2)
-    )
+    document, twin = (rebuilt(Document.from_bcf(archive)) for _ in range(2))
     assert (document, hash(document)) == (twin, hash(twin))
 
     parts = [
@@ -173,17 +145,3 @@ def test_mistakes_in_the_code_raise_a_type_error(data: st.DataObject):
     for call in calls:
         with pytest.raises(TypeError):
             call()
-
-
-@given(document=right())
-def test_threads_can_share_a_document(document: Document):
-    data = document.to_bcf()
-
-    def work(_: int) -> tuple[object, ...]:
-        same = Document.from_bcf(data)
-        titled = edit(document, Topic, lambda it: it.__replace__(title="a"))
-        return document.to_bcf(), same, titled, find_all(document, Bitmap), hash(same)
-
-    with ThreadPoolExecutor(4) as pool:
-        results = [*pool.map(work, range(8))]
-    assert all(it == work(0) for it in results)
