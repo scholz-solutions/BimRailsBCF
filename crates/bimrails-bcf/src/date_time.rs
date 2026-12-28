@@ -69,7 +69,7 @@ impl DateTime {
         let (month, day) = (digits(parts.next()?, 2)?, digits(parts.next()?, 2)?);
         let start = days(year, month, day);
         // Any other number of a month or day is another date, e.g. February 30.
-        if parts.next().is_some() || date_of(start) != (year, month, day) {
+        if year < 1 || parts.next().is_some() || date_of(start) != (year, month, day) {
             return None;
         }
         // Some programs write only the date if the time does not matter.

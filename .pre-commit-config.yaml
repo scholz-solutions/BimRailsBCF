@@ -91,25 +91,15 @@ repos:
         language: pygrep
         files: ^crates/bimrails-bcf/src/model(/.+)?\.rs$
       - id: layers-notices
-        name: the notices only read the model
+        name: the notices and the comparison only read the model
         entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|model)\b)|&(\S+ )?mut dyn (Node|Part|Slot)'
         language: pygrep
-        files: ^crates/bimrails-bcf/src/notices\.rs$
-      - id: layers-compare
-        name: comparing only uses the model and the base
-        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|model)\b)'
+        files: ^crates/bimrails-bcf/src/(compare|notices)\.rs$
+      - id: layers-transform
+        name: merging and the conversion only use the comparison, the notices, the model and the base
+        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|model|compare|notices)\b)'
         language: pygrep
-        files: ^crates/bimrails-bcf/src/compare\.rs$
-      - id: layers-merge
-        name: merging only uses the comparison, the model and the base
-        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|model|compare)\b)'
-        language: pygrep
-        files: ^crates/bimrails-bcf/src/merge\.rs$
-      - id: layers-convert
-        name: the conversion only uses the notices, the model and the base
-        entry: '^(?!\s*//).*\b(crate|super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules|model|notices)\b)'
-        language: pygrep
-        files: ^crates/bimrails-bcf/src/convert\.rs$
+        files: ^crates/bimrails-bcf/src/(convert|merge)\.rs$
       - id: layers-xml
         name: the XML layer only uses the base
         entry: '^(?!\s*//).*\b(crate|super::super)::(\{(.*, )?)?(?!\{|(Data|DateTime|Error|Number|Version|data|date_time|error|format|node|number|rules)\b)'

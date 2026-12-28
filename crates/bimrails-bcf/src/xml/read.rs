@@ -40,18 +40,18 @@ impl<T: Read> ReadField for Vec<T> {
     }
 }
 
-/// Reads up to `most` values in the first place that has any.
+/// Reads up to `most` values, first from the own place of the version.
 fn read_values<T: Read>(binding: &Binding, element: &Element, form: Form, most: usize) -> Vec<T> {
     let places = binding.places(form).into_iter();
-    let mut values = places.map(|path| {
+    let values = places.flat_map(|path| {
         let mut found = Vec::new();
         find(path, element, &mut |it| found.push(it));
-        let choice = |it: &&Element| path != ["*"] || variant(binding.inner, it, form).is_some();
+        let choice =
+            move |it: &&Element| path != ["*"] || variant(binding.inner, it, form).is_some();
         let values = found.into_iter().filter(choice);
-        let values = values.filter_map(|it| read_value(binding, it, form));
-        values.take(most).collect::<Vec<T>>()
+        values.filter_map(|it| read_value(binding, it, form))
     });
-    values.find(|values| !values.is_empty()).unwrap_or_default()
+    values.take(most).collect()
 }
 
 /// Calls `each` for the elements that a path leads to.
@@ -74,14 +74,11 @@ fn find<'e>(path: &[&str], element: &'e Element, each: &mut dyn FnMut(&'e Elemen
 }
 
 fn read_value<T: Read>(binding: &Binding, element: &Element, form: Form) -> Option<T> {
-    let cx = &Cx {
-        version: match form {
-            Form::Xml(version) => version,
-            // The API is that of BCF 3.0.
-            Form::Json => Version::V3_0,
-        },
-        fields: &[],
-    };
+    let cx = &Cx::of(match form {
+        Form::Xml(version) => version,
+        // The API is that of BCF 3.0.
+        Form::Json => Version::V3_0,
+    });
     let Some(format) = rules::value(binding.member.format, cx) else {
         return T::read(element, form);
     };
@@ -97,11 +94,7 @@ impl Read for String {
 
 impl Read for bool {
     fn read(element: &Element, _: Form) -> Option<Self> {
-        match element.text.trim_ascii().to_ascii_lowercase().as_str() {
-            "true" | "1" => Some(true),
-            "false" | "0" => Some(false),
-            _ => None,
-        }
+        element.flag()
     }
 }
 

@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use crate::Number;
 use crate::format::Format;
 use crate::model::Document;
-use crate::node::{Leaf, Node, Path, Slot, filled};
+use crate::node::{Leaf, Node, Path, Slot, field, filled, first, guid};
 use crate::rules::{Holds, Member};
 
 /// A difference between two documents.
@@ -72,8 +73,8 @@ impl Document {
     ///
     /// Topics and other parts with a GUID are compared with the part that has the same GUID, and
     /// files with the one that has the same path, apart from upper and lower case. In all other
-    /// lists, a value is either the same or it was added or removed. The order of a list does not count, and neither does the time
-    /// zone in which a date is written.
+    /// lists, a value is either the same or it was added or removed. The order of a list does not
+    /// count, and neither does the time zone in which a date is written.
     ///
     /// If the documents have different versions, [`convert`](Self::convert) one of them first.
     /// Otherwise, values that only one of the versions has are reported too.
@@ -128,6 +129,7 @@ impl Place<'_> {
             _ => (DifferenceKind::Changed, self.new),
         };
         let own = old.or(new).and_then(guid);
+        let text = |it: &dyn Node| it.leaf()?.text();
         Difference {
             path: path.to_string(),
             guid: own.or(self.guid).map(str::to_owned),
@@ -265,56 +267,35 @@ impl<'a> Key<'a> {
 }
 
 /// Everything that a value says.
-#[derive(PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Content<'a> {
-    Leaf(Leaf<'a>),
-    /// The same moment can be written in several time zones.
-    Moment(i128),
+    Text(&'a str),
+    /// A date is the number of its moment, because this can be written in several time zones.
+    Integer(i128),
+    Number(Number),
+    Data(&'a [u8]),
     Parts(Vec<(&'static str, Vec<Self>)>),
 }
 
 impl<'a> Content<'a> {
     fn of(node: &'a dyn Node) -> Self {
-        match node.leaf() {
-            Some(Leaf::DateTime(date)) => return Self::Moment(date.timestamp_nanos()),
-            Some(leaf) => return Self::Leaf(leaf),
-            None => {}
+        if let Some(leaf) = node.leaf() {
+            return match leaf {
+                Leaf::Text(text) => Self::Text(text),
+                Leaf::Flag(flag) => Self::Integer(flag.into()),
+                Leaf::Integer(number) => Self::Integer(number.into()),
+                Leaf::Number(number) => Self::Number(number),
+                Leaf::DateTime(date) => Self::Integer(date.timestamp_nanos()),
+                Leaf::Data(data) => Self::Data(data),
+            };
         }
         let parts = node.parts().into_iter().map(|(member, slot)| {
             let values = filled(slot).into_iter();
-            (member.name, values.map(|(_, it)| Self::of(it)).collect())
+            let mut values: Vec<_> = values.map(|(_, it)| Self::of(it)).collect();
+            // The order of a list does not count.
+            values.sort_unstable();
+            (member.name, values)
         });
         Self::Parts(parts.collect())
-    }
-}
-
-/// The GUID of a part, if it has one.
-pub(crate) fn guid(node: &dyn Node) -> Option<&str> {
-    field(node, "guid")
-}
-
-/// The text of a field.
-fn field<'a>(node: &'a dyn Node, name: &str) -> Option<&'a str> {
-    let mut parts = node.parts().into_iter();
-    let (_, slot) = parts.find(|(member, _)| member.name == name)?;
-    match first(slot)?.leaf() {
-        Some(Leaf::Text(text)) => Some(text),
-        _ => None,
-    }
-}
-
-/// The value of a field that has at most one.
-fn first(slot: &dyn Slot) -> Option<&dyn Node> {
-    filled(slot).first().map(|(_, value)| *value)
-}
-
-fn text(node: &dyn Node) -> Option<String> {
-    match node.leaf()? {
-        Leaf::Text(text) => Some(text.to_owned()),
-        Leaf::Flag(flag) => Some(flag.to_string()),
-        Leaf::Integer(number) => Some(number.to_string()),
-        Leaf::Number(number) => Some(number.to_string()),
-        Leaf::DateTime(date) => Some(date.to_string()),
-        Leaf::Data(_) => None,
     }
 }

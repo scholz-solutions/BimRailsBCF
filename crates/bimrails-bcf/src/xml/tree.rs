@@ -51,6 +51,16 @@ impl Element {
         }
     }
 
+    pub(crate) fn with_children(
+        name: impl Into<Cow<'static, str>>,
+        children: impl IntoIterator<Item = Self>,
+    ) -> Self {
+        Self {
+            children: children.into_iter().collect(),
+            ..Self::new(name)
+        }
+    }
+
     /// Whether the element has this name. Upper and lower case do not matter, because programs
     /// confuse them, e.g. in `isExternal` and `IsExternal`. They also confuse attributes and
     /// elements, and BCF has no names that are both in the same element.
@@ -81,6 +91,15 @@ impl Element {
         let first = found.next();
         found.for_each(drop);
         first
+    }
+
+    /// The text as a truth value. Some programs write it in upper case.
+    pub(crate) fn flag(&self) -> Option<bool> {
+        match self.text.trim_ascii().to_ascii_lowercase().as_str() {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => None,
+        }
     }
 
     fn is_attribute(&self) -> bool {

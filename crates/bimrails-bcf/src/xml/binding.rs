@@ -1,17 +1,17 @@
 use super::tree::Element;
-use crate::rules::Member;
+use crate::rules::{Cx, Member, Valued, value};
 use crate::{Data, DateTime, Number, Version};
 
 /// Where the values of a field, or of a variant of a choice, are located.
 pub(crate) struct Binding {
     pub(crate) member: &'static Member,
-    /// Names of the elements that lead to the values, for each version in the order of
-    /// [`Version`]. The last one can also be:
+    /// Names of the elements that lead to the values, which can depend on the version. The last
+    /// one can also be:
     ///
     /// - `@` and the name of an attribute
     /// - `.` for the element itself
     /// - `*` for its children, named by the variants
-    pub(crate) paths: [Path; 2],
+    pub(crate) path: Valued<Path>,
     /// The same for the keys in the JSON of the BCF API. It is empty if the API does not have
     /// the field.
     pub(crate) json: Path,
@@ -51,8 +51,7 @@ pub(crate) enum Form {
 impl Binding {
     pub(crate) fn path(&self, form: Form) -> Path {
         match form {
-            Form::Xml(Version::V2_1) => self.paths[0],
-            Form::Xml(Version::V3_0) => self.paths[1],
+            Form::Xml(version) => value(self.path, &Cx::of(version)).unwrap_or_default(),
             Form::Json => self.json,
         }
     }
@@ -63,7 +62,8 @@ impl Binding {
         let own = self.path(form);
         let mut places = vec![own];
         if let Form::Xml(_) = form {
-            places.extend(self.paths.iter().filter(|path| **path != own));
+            let all = self.path.iter().map(|(_, path)| *path);
+            places.extend(all.filter(|path| *path != own));
         }
         places
     }

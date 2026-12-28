@@ -7,8 +7,6 @@ pub(crate) enum Format {
     Guid,
     IfcGuid,
     Color,
-    /// The same with the limits of BCF 2.1.
-    UpperColor,
     FileName,
     Path,
 }
@@ -22,7 +20,6 @@ impl Format {
                 text.len() == 22 && text.bytes().all(is_right)
             }
             Self::Color => is_color(text),
-            Self::UpperColor => is_color(text) && !text.contains(char::is_lowercase),
             Self::FileName => is_name(text),
             Self::Path => text.split('/').all(is_name),
         }
@@ -34,7 +31,7 @@ impl Format {
         let text = text.trim();
         let tidy = match self {
             Self::Guid => tidy_guid(text),
-            Self::Color | Self::UpperColor => text.trim_start_matches('#').to_uppercase(),
+            Self::Color => text.trim_start_matches('#').to_uppercase(),
             _ => return text.to_owned(),
         };
         if self.fits(&tidy) {
@@ -50,7 +47,6 @@ impl Format {
             Self::Guid => "a GUID such as 0b9c2f5e-3d0f-4c57-a6d5-6a2a3a5f8c11",
             Self::IfcGuid => "an IFC GUID with 22 characters such as 2O2Fr$t4X7Zf8NOew3FNr2",
             Self::Color => "a color such as FF0000, or 80FF0000 with transparency",
-            Self::UpperColor => "a color in upper case such as FF0000",
             Self::FileName => "a file name without `/` or `:`",
             Self::Path => "a path such as plans/ground-floor.pdf",
         }

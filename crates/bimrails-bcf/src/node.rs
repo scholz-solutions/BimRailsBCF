@@ -2,7 +2,7 @@
 //! `#[derive(Bcf)]` implements [`Node`] for each type.
 
 use std::any::Any;
-use std::fmt;
+use std::{fmt, mem};
 
 use crate::rules::{Holds, Member};
 use crate::{Data, DateTime, Number};
@@ -22,7 +22,7 @@ pub(crate) trait Node: Any {
         Vec::new()
     }
 
-    fn parts_mut(&mut self) -> Vec<&mut dyn Slot> {
+    fn parts_mut(&mut self) -> Vec<(&'static Member, &mut dyn Slot)> {
         Vec::new()
     }
 
@@ -40,14 +40,13 @@ pub(crate) trait Node: Any {
             Some(_) => false,
             None => {
                 let mut parts = self.parts().into_iter();
-                parts.all(|(_, slot)| filled(slot).is_empty())
+                !parts.any(|(_, slot)| is_filled(slot))
             }
         }
     }
 }
 
 /// The content of a value that has no parts.
-#[derive(PartialEq, Eq, Hash)]
 pub(crate) enum Leaf<'a> {
     Text(&'a str),
     Flag(bool),
@@ -55,6 +54,20 @@ pub(crate) enum Leaf<'a> {
     Number(Number),
     DateTime(DateTime),
     Data(&'a Data),
+}
+
+impl Leaf<'_> {
+    /// The value as in XML. The content of a file has no text.
+    pub(crate) fn text(&self) -> Option<String> {
+        Some(match self {
+            Self::Text(text) => (*text).to_owned(),
+            Self::Flag(flag) => flag.to_string(),
+            Self::Integer(number) => number.to_string(),
+            Self::Number(number) => number.to_string(),
+            Self::DateTime(date) => date.to_string(),
+            Self::Data(_) => return None,
+        })
+    }
 }
 
 impl Node for String {
@@ -93,14 +106,23 @@ impl Node for Data {
     }
 }
 
+/// Whether the second one of two values replaces the first one, which has this index.
+pub(crate) type Decide<'a> = &'a mut dyn FnMut(usize, &mut dyn Node, &mut dyn Node) -> bool;
+
 /// The content of a field: one value or a container of values.
-pub(crate) trait Slot {
+pub(crate) trait Slot: Any {
     fn values(&self) -> Vec<&dyn Node>;
 
     fn values_mut(&mut self) -> Vec<&mut dyn Node>;
 
     /// Removes the values. A field that always has a value keeps it.
     fn clear(&mut self) {}
+
+    /// Takes the values of `other`, a slot of the same type.
+    ///
+    /// For each value of another list, `partners` has the index of the value of this one that
+    /// belongs to it. `is_replaced` gets each such pair with that index.
+    fn join(&mut self, other: &mut dyn Slot, partners: &[Option<usize>], is_replaced: Decide<'_>);
 }
 
 /// The values of a field that are not empty, with their indices.
@@ -109,11 +131,36 @@ pub(crate) fn filled(slot: &dyn Slot) -> Vec<(usize, &dyn Node)> {
     values.filter(|(_, value)| !value.is_blank()).collect()
 }
 
+/// Whether a field has a value that is not empty.
+pub(crate) fn is_filled(slot: &dyn Slot) -> bool {
+    slot.values().into_iter().any(|value| !value.is_blank())
+}
+
 /// The names of the fields that have a value.
 pub(crate) fn present(node: &dyn Node) -> Vec<&'static str> {
     let parts = node.parts().into_iter();
-    let parts = parts.filter(|(_, slot)| !filled(*slot).is_empty());
+    let parts = parts.filter(|(_, slot)| is_filled(*slot));
     parts.map(|(member, _)| member.name).collect()
+}
+
+/// The GUID of a part, if it has one.
+pub(crate) fn guid(node: &dyn Node) -> Option<&str> {
+    field(node, "guid")
+}
+
+/// The text of a field.
+pub(crate) fn field<'a>(node: &'a dyn Node, name: &str) -> Option<&'a str> {
+    let mut parts = node.parts().into_iter();
+    let (_, slot) = parts.find(|(member, _)| member.name == name)?;
+    match first(slot)?.leaf() {
+        Some(Leaf::Text(text)) => Some(text),
+        _ => None,
+    }
+}
+
+/// The value of a field that has at most one.
+pub(crate) fn first(slot: &dyn Slot) -> Option<&dyn Node> {
+    filled(slot).first().map(|(_, value)| *value)
 }
 
 /// How many values a field of this type holds.
@@ -133,6 +180,14 @@ impl<T: Node> Slot for T {
     fn values_mut(&mut self) -> Vec<&mut dyn Node> {
         vec![self]
     }
+
+    fn join(&mut self, other: &mut dyn Slot, _: &[Option<usize>], is_replaced: Decide<'_>) {
+        if let Some(other) = (other as &mut dyn Any).downcast_mut::<Self>()
+            && is_replaced(0, self, other)
+        {
+            mem::swap(self, other);
+        }
+    }
 }
 
 impl<T: Node> Field for Option<T> {
@@ -151,6 +206,22 @@ impl<T: Node> Slot for Option<T> {
     fn clear(&mut self) {
         *self = None;
     }
+
+    fn join(&mut self, other: &mut dyn Slot, _: &[Option<usize>], is_replaced: Decide<'_>) {
+        let other = (other as &mut dyn Any).downcast_mut::<Self>();
+        let Some(theirs) = other.and_then(Self::take).filter(|it| !it.is_blank()) else {
+            return;
+        };
+        match self {
+            Some(ours) if !ours.is_blank() => {
+                let mut theirs = theirs;
+                if is_replaced(0, ours, &mut theirs) {
+                    *ours = theirs;
+                }
+            }
+            _ => *self = Some(theirs),
+        }
+    }
 }
 
 impl<T: Node> Field for Vec<T> {
@@ -168,6 +239,28 @@ impl<T: Node> Slot for Vec<T> {
 
     fn clear(&mut self) {
         self.clear();
+    }
+
+    fn join(&mut self, other: &mut dyn Slot, partners: &[Option<usize>], is_replaced: Decide<'_>) {
+        let Some(other) = (other as &mut dyn Any).downcast_mut::<Self>() else {
+            return;
+        };
+        let mut found: Vec<Option<T>> = self.iter().map(|_| None).collect();
+        let mut added = Vec::new();
+        for (value, partner) in mem::take(other).into_iter().zip(partners) {
+            match partner {
+                Some(at) => found[*at] = Some(value),
+                None => added.push(value),
+            }
+        }
+        for (number, (ours, theirs)) in self.iter_mut().zip(found).enumerate() {
+            if let Some(mut theirs) = theirs
+                && is_replaced(number, ours, &mut theirs)
+            {
+                *ours = theirs;
+            }
+        }
+        self.append(&mut added);
     }
 }
 
@@ -196,7 +289,8 @@ pub fn edit<T: Part>(within: &mut dyn Part, mut change: impl FnMut(&mut T)) {
 }
 
 fn edit_in<T: Part>(node: &mut dyn Node, change: &mut dyn FnMut(&mut T)) {
-    for value in node.parts_mut().into_iter().flat_map(Slot::values_mut) {
+    let parts = node.parts_mut().into_iter();
+    for value in parts.flat_map(|(_, slot)| slot.values_mut()) {
         edit_in(value, change);
     }
     let node: &mut dyn Any = node;
@@ -210,16 +304,18 @@ fn edit_in<T: Part>(node: &mut dyn Node, change: &mut dyn FnMut(&mut T)) {
 /// This includes `within` itself.
 #[must_use]
 pub fn find_all<T: Part>(within: &dyn Part) -> Vec<&T> {
-    find_in(within)
+    let mut found = Vec::new();
+    find_in(within, &mut found);
+    found
 }
 
-fn find_in<T: Part>(node: &dyn Node) -> Vec<&T> {
+fn find_in<'a, T: Part>(node: &'a dyn Node, found: &mut Vec<&'a T>) {
     let parts = node.parts().into_iter();
-    let values = parts.flat_map(|(_, slot)| slot.values());
-    let mut found: Vec<_> = values.flat_map(find_in).collect();
+    for value in parts.flat_map(|(_, slot)| slot.values()) {
+        find_in(value, found);
+    }
     let node: &dyn Any = node;
     found.extend(node.downcast_ref::<T>());
-    found
 }
 
 /// The path from the document to a value, e.g. `topics[0].comments[1]`.

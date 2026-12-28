@@ -1,13 +1,14 @@
 //! Putting two documents together.
 //!
-//! Every type that is merged field by field has a function here. The compiler complains if one of
-//! them lacks a field.
+//! Topics, comments, the project and the extensions are merged field by field, by the tables of the
+//! model. Of everything else, one of the two values counts as a whole.
 
-use std::mem;
+use std::any::Any;
 
 use crate::compare::{Difference, Place, compare, partners};
-use crate::model::{Comment, Document, Extensions, Project, Topic};
-use crate::node::{Node, Path, Slot};
+use crate::model::{Comment, Document, Extensions, Project, Topic, Viewpoint};
+use crate::node::{Node, Path, guid};
+use crate::rules::Holds;
 use crate::{DateTime, Error};
 
 impl Document {
@@ -50,266 +51,161 @@ impl Document {
     ///     Ok(())
     /// }
     /// ```
-    pub fn merge(&mut self, other: Self) -> Result<Vec<Difference>, Error> {
+    pub fn merge(&mut self, mut other: Self) -> Result<Vec<Difference>, Error> {
         if self.version != other.version {
             let reason = format!(
                 "BCF {} instead of BCF {}, so one of the documents has to be converted first",
-                other.version, self.version
+                other.version, self.version,
             );
             return Err(Error::new("version", reason));
         }
-        let mut merger = Merger::default();
-        let ours = mem::replace(self, Self::new(other.version));
-        *self = merger.document(ours, other);
-        Ok(merger.conflicts)
-    }
-}
-
-#[derive(Default)]
-struct Merger {
-    conflicts: Vec<Difference>,
-}
-
-/// Two parts that belong together, and where the result is.
-struct Pair<'a> {
-    path: &'a Path<'a>,
-    guid: Option<&'a str>,
-    /// The other part was changed later.
-    is_other_newer: bool,
-}
-
-/// Merges the named fields of two parts: lists with `all`, and others with `one`.
-macro_rules! merged {
-    ($merger:ident.$merge:ident($ours:ident, $theirs:ident, $pair:ident).$field:ident) => {
-        $merger.$merge(
-            $ours.$field,
-            $theirs.$field,
-            &Pair {
-                path: &Path::Field($pair.path, stringify!($field)),
-                ..$pair
-            },
-        )
-    };
-}
-
-impl Merger {
-    fn document(&mut self, ours: Document, theirs: Document) -> Document {
+        let mut conflicts = Vec::new();
         let pair = Pair {
             path: &Path::Document,
             guid: None,
             is_other_newer: false,
         };
-        Document {
-            version: ours.version,
-            project: match (ours.project, theirs.project) {
-                (Some(ours), Some(theirs)) => Some(self.project(ours, theirs)),
-                (ours, theirs) => ours.or(theirs),
-            },
-            extensions: self.extensions(ours.extensions, theirs.extensions),
-            topics: self.each(
-                ours.topics,
-                theirs.topics,
-                &Path::Field(&Path::Document, "topics"),
-                Self::topic,
-            ),
-            documents: merged!(self.all(ours, theirs, pair).documents),
-            files: merged!(self.all(ours, theirs, pair).files),
-        }
-    }
-
-    fn project(&mut self, ours: Project, theirs: Project) -> Project {
-        let pair = Pair {
-            path: &Path::Field(&Path::Document, "project"),
-            guid: None,
-            is_other_newer: false,
-        };
-        let ids = [&ours.project_id, &theirs.project_id];
-        let [own, other] = ids.map(|id| id.as_ref().filter(|it| !it.is_blank()));
-        if own.is_some() && other.is_some() && own != other {
-            // These are two projects, whose fields must not be mixed.
-            return self.better(ours, theirs, &pair);
-        }
-        Project {
-            project_id: merged!(self.one(ours, theirs, pair).project_id),
-            name: merged!(self.one(ours, theirs, pair).name),
-        }
-    }
-
-    fn extensions(&mut self, ours: Extensions, theirs: Extensions) -> Extensions {
-        let pair = Pair {
-            path: &Path::Field(&Path::Document, "extensions"),
-            guid: None,
-            is_other_newer: false,
-        };
-        Extensions {
-            topic_types: merged!(self.all(ours, theirs, pair).topic_types),
-            topic_statuses: merged!(self.all(ours, theirs, pair).topic_statuses),
-            priorities: merged!(self.all(ours, theirs, pair).priorities),
-            topic_labels: merged!(self.all(ours, theirs, pair).topic_labels),
-            users: merged!(self.all(ours, theirs, pair).users),
-            snippet_types: merged!(self.all(ours, theirs, pair).snippet_types),
-            stages: merged!(self.all(ours, theirs, pair).stages),
-        }
-    }
-
-    fn topic(&mut self, ours: Topic, theirs: Topic, path: &Path<'_>) -> Topic {
-        let last = |it: &Topic| changed(it.modified_date, it.creation_date);
-        let is_other_newer = last(&theirs) > last(&ours);
-        let guid = ours.guid.clone();
-        let pair = Pair {
-            path,
-            guid: guid.as_deref(),
-            is_other_newer,
-        };
-        let (modified_date, modified_author) = last_change(
-            (ours.modified_date, ours.modified_author),
-            (theirs.modified_date, theirs.modified_author),
-            is_other_newer,
-        );
-        Topic {
-            guid: ours.guid,
-            server_assigned_id: merged!(self.one(ours, theirs, pair).server_assigned_id),
-            topic_type: merged!(self.one(ours, theirs, pair).topic_type),
-            topic_status: merged!(self.one(ours, theirs, pair).topic_status),
-            reference_links: merged!(self.all(ours, theirs, pair).reference_links),
-            title: merged!(self.one(ours, theirs, pair).title),
-            priority: merged!(self.one(ours, theirs, pair).priority),
-            index: merged!(self.one(ours, theirs, pair).index),
-            labels: merged!(self.all(ours, theirs, pair).labels),
-            creation_date: merged!(self.one(ours, theirs, pair).creation_date),
-            creation_author: merged!(self.one(ours, theirs, pair).creation_author),
-            modified_date,
-            modified_author,
-            due_date: merged!(self.one(ours, theirs, pair).due_date),
-            assigned_to: merged!(self.one(ours, theirs, pair).assigned_to),
-            stage: merged!(self.one(ours, theirs, pair).stage),
-            description: merged!(self.one(ours, theirs, pair).description),
-            bim_snippet: merged!(self.one(ours, theirs, pair).bim_snippet),
-            model_files: merged!(self.all(ours, theirs, pair).model_files),
-            document_references: merged!(self.all(ours, theirs, pair).document_references),
-            related_topics: merged!(self.all(ours, theirs, pair).related_topics),
-            comments: self.each(
-                ours.comments,
-                theirs.comments,
-                &Path::Field(path, "comments"),
-                Self::comment,
-            ),
-            viewpoints: self.all(
-                ours.viewpoints,
-                theirs.viewpoints,
-                &Pair {
-                    path: &Path::Field(path, "viewpoints"),
-                    is_other_newer: false,
-                    ..pair
-                },
-            ),
-            files: merged!(self.all(ours, theirs, pair).files),
-        }
-    }
-
-    fn comment(&mut self, ours: Comment, theirs: Comment, path: &Path<'_>) -> Comment {
-        let last = |it: &Comment| changed(it.modified_date, it.date);
-        let is_other_newer = last(&theirs) > last(&ours);
-        let guid = ours.guid.clone();
-        let pair = Pair {
-            path,
-            guid: guid.as_deref(),
-            is_other_newer,
-        };
-        let (modified_date, modified_author) = last_change(
-            (ours.modified_date, ours.modified_author),
-            (theirs.modified_date, theirs.modified_author),
-            is_other_newer,
-        );
-        Comment {
-            guid: ours.guid,
-            date: merged!(self.one(ours, theirs, pair).date),
-            author: merged!(self.one(ours, theirs, pair).author),
-            comment: merged!(self.one(ours, theirs, pair).comment),
-            viewpoint_guid: merged!(self.one(ours, theirs, pair).viewpoint_guid),
-            modified_date,
-            modified_author,
-        }
-    }
-
-    /// Takes one of two values, and reports what is different in the other one.
-    fn one<T: Node>(&mut self, ours: Option<T>, theirs: Option<T>, pair: &Pair<'_>) -> Option<T> {
-        let is_filled = |it: &T| !it.is_blank();
-        match (ours.filter(is_filled), theirs.filter(is_filled)) {
-            (Some(ours), Some(theirs)) => Some(self.better(ours, theirs, pair)),
-            (ours, theirs) => ours.or(theirs),
-        }
-    }
-
-    fn better<T: Node>(&mut self, ours: T, theirs: T, pair: &Pair<'_>) -> T {
-        let (old, new) = if pair.is_other_newer {
-            (ours, theirs)
-        } else {
-            (theirs, ours)
-        };
-        let place = Place {
-            old: pair.path,
-            new: pair.path,
-            guid: pair.guid,
-        };
-        compare(&old, &new, &place, &mut self.conflicts);
-        new
-    }
-
-    /// Joins two lists without mixing the fields of their values.
-    fn all<T: Node>(&mut self, ours: Vec<T>, theirs: Vec<T>, pair: &Pair<'_>) -> Vec<T> {
-        self.each(ours, theirs, pair.path, |merger, ours, theirs, path| {
-            merger.better(ours, theirs, &Pair { path, ..*pair })
-        })
-    }
-
-    /// Joins two lists. `merge` puts two values together that belong to each other.
-    fn each<T: Node>(
-        &mut self,
-        ours: Vec<T>,
-        theirs: Vec<T>,
-        path: &Path<'_>,
-        merge: impl Fn(&mut Self, T, T, &Path<'_>) -> T,
-    ) -> Vec<T> {
-        let partners = partners(ours.values().into_iter(), theirs.values().into_iter());
-        let mut found: Vec<Option<T>> = ours.iter().map(|_| None).collect();
-        let mut added = Vec::new();
-        for (value, partner) in theirs.into_iter().zip(partners) {
-            match partner {
-                Some(at) => found[at] = Some(value),
-                None => added.push(value),
-            }
-        }
-        let pairs = ours.into_iter().zip(found).enumerate();
-        let mut merged: Vec<T> = pairs
-            .map(|(number, (ours, theirs))| match theirs {
-                Some(theirs) => merge(self, ours, theirs, &Path::Number(path, number)),
-                None => ours,
-            })
-            .collect();
-        merged.append(&mut added);
-        merged
+        merge_fields(self, &mut other, &pair, &mut conflicts);
+        Ok(conflicts)
     }
 }
 
-/// When a part was changed for the last time.
-fn changed(modified: Option<DateTime>, created: Option<DateTime>) -> Option<i128> {
-    modified.or(created).map(DateTime::timestamp_nanos)
+/// Two parts that belong together, and where the result is.
+#[derive(Clone, Copy)]
+struct Pair<'a> {
+    path: &'a Path<'a>,
+    guid: Option<&'a str>,
+    /// The other part was changed later, so its values count.
+    is_other_newer: bool,
 }
 
-type Change = (Option<DateTime>, Option<String>);
+/// Merges two parts field by field. The result is in `ours`.
+fn merge_fields(
+    ours: &mut dyn Node,
+    theirs: &mut dyn Node,
+    pair: &Pair<'_>,
+    conflicts: &mut Vec<Difference>,
+) {
+    let fields = ours.parts_mut().into_iter().zip(theirs.parts_mut());
+    for ((member, ours), (_, theirs)) in fields {
+        let partners = match member.holds {
+            Holds::Many => partners(ours.values().into_iter(), theirs.values().into_iter()),
+            _ => Vec::new(),
+        };
+        let path = &pair.path.of_member(member);
+        ours.join(theirs, &partners, &mut |number, ours, theirs| {
+            let path = &path.of_value(member, number);
+            is_replaced(ours, theirs, &Pair { path, ..*pair }, conflicts)
+        });
+    }
+}
 
-/// The date and author of the last change, which belong together.
-fn last_change(ours: Change, theirs: Change, is_other_newer: bool) -> Change {
-    let (first, second) = if is_other_newer {
+/// Merges two values, or says whether the other one counts as a whole.
+fn is_replaced(
+    ours: &mut dyn Node,
+    theirs: &mut dyn Node,
+    pair: &Pair<'_>,
+    conflicts: &mut Vec<Difference>,
+) -> bool {
+    if let Some(is_other_newer) = align(ours, theirs) {
+        let guid = guid(ours).map(str::to_owned);
+        let pair = &Pair {
+            guid: guid.as_deref(),
+            is_other_newer,
+            ..*pair
+        };
+        merge_fields(ours, theirs, pair, conflicts);
+        return false;
+    }
+    // Nobody may change a viewpoint that others have.
+    let is_other_newer = pair.is_other_newer && !(ours as &dyn Any).is::<Viewpoint>();
+    let (old, new) = if is_other_newer {
+        (ours, theirs)
+    } else {
+        (theirs, ours)
+    };
+    let place = Place {
+        old: pair.path,
+        new: pair.path,
+        guid: pair.guid,
+    };
+    compare(old, new, &place, conflicts);
+    is_other_newer
+}
+
+/// Prepares two parts that are merged field by field: what does not follow the rule for the fields
+/// becomes the same in both. Returns whether the other one was changed later, or nothing for parts
+/// that count as a whole.
+fn align(ours: &mut dyn Node, theirs: &mut dyn Node) -> Option<bool> {
+    let (ours, theirs): (&mut dyn Any, &mut dyn Any) = (ours, theirs);
+    if let Some(ours) = ours.downcast_mut::<Topic>() {
+        let theirs = theirs.downcast_mut::<Topic>()?;
+        theirs.guid.clone_from(&ours.guid);
+        Some(align_changes(
+            Change::of_topic(ours),
+            Change::of_topic(theirs),
+        ))
+    } else if let Some(ours) = ours.downcast_mut::<Comment>() {
+        let theirs = theirs.downcast_mut::<Comment>()?;
+        theirs.guid.clone_from(&ours.guid);
+        Some(align_changes(
+            Change::of_comment(ours),
+            Change::of_comment(theirs),
+        ))
+    } else if let Some(ours) = ours.downcast_ref::<Project>() {
+        let ids = [ours, theirs.downcast_ref()?].map(|it| it.project_id.as_ref());
+        let [own, other] = ids.map(|id| id.filter(|it| !it.is_blank()));
+        // Two projects must not be mixed.
+        (own.is_none() || other.is_none() || own == other).then_some(false)
+    } else {
+        ours.is::<Extensions>().then_some(false)
+    }
+}
+
+/// The last change of a part.
+struct Change<'a> {
+    date: &'a mut Option<DateTime>,
+    author: &'a mut Option<String>,
+    created: Option<DateTime>,
+}
+
+impl<'a> Change<'a> {
+    fn of_topic(topic: &'a mut Topic) -> Self {
+        Self {
+            date: &mut topic.modified_date,
+            author: &mut topic.modified_author,
+            created: topic.creation_date,
+        }
+    }
+
+    fn of_comment(comment: &'a mut Comment) -> Self {
+        Self {
+            date: &mut comment.modified_date,
+            author: &mut comment.modified_author,
+            created: comment.date,
+        }
+    }
+}
+
+/// Gives both parts the date and author of the later change, which belong together. Returns whether
+/// that is the one of `theirs`.
+fn align_changes(ours: Change<'_>, theirs: Change<'_>) -> bool {
+    let last = |it: &Change<'_>| it.date.or(it.created).map(DateTime::timestamp_nanos);
+    let is_other_newer = last(&theirs) > last(&ours);
+    let (mut later, mut earlier) = if is_other_newer {
         (theirs, ours)
     } else {
         (ours, theirs)
     };
-    let (date, author) = &first;
-    if date.is_none() && author.as_ref().is_none_or(Node::is_blank) {
-        second
-    } else {
-        first
+    let is_told = |it: &Change<'_>| {
+        it.date.is_some() || it.author.as_ref().is_some_and(|author| !author.is_blank())
+    };
+    if !is_told(&later) {
+        (later, earlier) = (earlier, later);
     }
+    if is_told(&later) {
+        *earlier.date = *later.date;
+        earlier.author.clone_from(later.author);
+    }
+    is_other_newer
 }

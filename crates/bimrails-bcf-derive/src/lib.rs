@@ -103,8 +103,8 @@ fn structure(name: &Ident, fields: &[Field]) -> Result<TokenStream> {
                 vec![#((&Self::MEMBERS[#index], &self.#idents)),*]
             }
 
-            fn parts_mut(&mut self) -> Vec<&mut dyn crate::node::Slot> {
-                vec![#(&mut self.#idents),*]
+            fn parts_mut(&mut self) -> Vec<(&'static crate::rules::Member, &mut dyn crate::node::Slot)> {
+                vec![#((&Self::MEMBERS[#index], &mut self.#idents)),*]
             }
         }
     })
@@ -123,7 +123,7 @@ fn choice(name: &Ident, variants: &[Variant]) -> Result<TokenStream> {
         };
         let member = quote!(&Self::MEMBERS[#i]);
         parts.push(quote!(Self::#ident(value) => vec![(#member, value)]));
-        parts_mut.push(quote!(Self::#ident(value) => vec![value]));
+        parts_mut.push(quote!(Self::#ident(value) => vec![(#member, value)]));
         reads.push(quote!(Some(#i) => {
             <#ty as crate::xml::read::Read>::read(element, form).map(Self::#ident)
         }));
@@ -149,7 +149,7 @@ fn choice(name: &Ident, variants: &[Variant]) -> Result<TokenStream> {
                 }
             }
 
-            fn parts_mut(&mut self) -> Vec<&mut dyn crate::node::Slot> {
+            fn parts_mut(&mut self) -> Vec<(&'static crate::rules::Member, &mut dyn crate::node::Slot)> {
                 match self {
                     #(#parts_mut,)*
                 }

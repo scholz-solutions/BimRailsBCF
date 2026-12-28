@@ -19,7 +19,7 @@ use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 
 /// The versions; each is a variant of `crate::Version`.
-pub(crate) const VERSIONS: [&str; 2] = ["2.1", "3.0"];
+const VERSIONS: [&str; 2] = ["2.1", "3.0"];
 
 #[derive(Clone, Default)]
 pub(crate) struct Clause {
@@ -97,18 +97,6 @@ pub(crate) fn valued(
     });
     let parts = parts.collect::<Result<Vec<_>, String>>()?;
     Ok(quote!(&[#(#parts),*]))
-}
-
-/// The value of an annotation in each of the [`VERSIONS`], if it only depends on them.
-pub(crate) fn by_version(text: &str) -> Result<Vec<String>, String> {
-    let parts = parts(text, &[])?;
-    let values = VERSIONS.iter().map(|version| {
-        let mut parts = parts.iter();
-        let own = parts.find(|(it, _)| it.version.as_deref().is_none_or(|own| own == *version));
-        let own = own.ok_or_else(|| format!("no value for version {version}"))?;
-        Ok(own.1.to_owned())
-    });
-    values.collect()
 }
 
 impl ToTokens for Clause {

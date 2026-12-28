@@ -32,7 +32,8 @@ pub struct Topic {
     #[bcf(path = "Topic/Index")]
     pub index: Option<i32>,
     /// Labels for grouping topics, e.g. `Architecture`.
-    #[bcf(path = "2.1: Topic/Labels | Topic/Labels/Label")]
+    // Some programs repeat the name of the list. That form is only read.
+    #[bcf(path = "2.1: Topic/Labels | Topic/Labels/Label | Topic/Labels/Labels")]
     pub labels: Vec<String>,
     /// When the topic was created, e.g. `2026-12-31T09:30:00+01:00`. Without a time zone, it is
     /// UTC.
@@ -114,7 +115,7 @@ pub struct ModelFile {
     /// IFC GUID of the project in the model.
     #[bcf(path = "@IfcProject", format = "ifc_guid")]
     pub ifc_project: Option<String>,
-    /// IFC GUID of the part of the building that the model contains, e.g. a storey.
+    /// IFC GUID of the part of the building that the topic is about, e.g. a storey.
     #[bcf(path = "@IfcSpatialStructureElement", format = "ifc_guid")]
     pub ifc_spatial_structure_element: Option<String>,
     /// Whether the model is outside of the archive; `true` if missing.

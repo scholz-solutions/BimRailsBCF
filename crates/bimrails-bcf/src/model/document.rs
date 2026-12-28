@@ -5,29 +5,26 @@ use crate::Data;
 use crate::node::{self, Part};
 
 /// The content of a BCF file: topics about the models of a project.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Bcf)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Bcf)]
 pub struct Document {
     /// The version of BCF that the document is written in. Use [`convert`](Self::convert) to
     /// change it.
-    #[bcf(path = "Version/@VersionId", json = "")]
+    #[bcf(path = "Version/@VersionId")]
     pub version: Version,
     /// The project that the topics belong to.
-    #[bcf(
-        path = "2.1: ProjectExtension/Project | ProjectInfo/Project",
-        json = ""
-    )]
+    #[bcf(path = "2.1: ProjectExtension/Project | ProjectInfo/Project")]
     pub project: Option<Project>,
     /// The values that the project offers for certain fields.
-    #[bcf(path = "Extensions", json = "")]
+    #[bcf(path = "Extensions")]
     pub extensions: Extensions,
     /// The topics.
-    #[bcf(path = "Markup", json = "")]
+    #[bcf(path = "Markup")]
     pub topics: Vec<Topic>,
     /// The documents that topics refer to.
-    #[bcf(path = "DocumentInfo/Documents/Document", json = "")]
+    #[bcf(path = "DocumentInfo/Documents/Document")]
     pub documents: Vec<DocumentFile>,
     /// All other files outside of the folders of the topics, e.g. IFC models.
-    #[bcf(path = "File", json = "")]
+    #[bcf(path = "File")]
     pub files: Vec<ArchiveFile>,
 }
 
@@ -62,25 +59,34 @@ pub struct Project {
 #[bcf(resource)]
 pub struct Extensions {
     /// Types of topics, e.g. `Clash`.
-    #[bcf(path = "TopicTypes/TopicType", json = "topic_type[]")]
+    #[bcf(path = "2.1: TopicType | TopicTypes/TopicType", json = "topic_type[]")]
     pub topic_types: Vec<String>,
     /// Statuses of topics, e.g. `Open`.
-    #[bcf(path = "TopicStatuses/TopicStatus", json = "topic_status[]")]
+    #[bcf(
+        path = "2.1: TopicStatus | TopicStatuses/TopicStatus",
+        json = "topic_status[]"
+    )]
     pub topic_statuses: Vec<String>,
     /// Priorities of topics, e.g. `High`.
-    #[bcf(path = "Priorities/Priority", json = "priority[]")]
+    #[bcf(path = "2.1: Priority | Priorities/Priority", json = "priority[]")]
     pub priorities: Vec<String>,
     /// Labels of topics, e.g. `Architecture`.
-    #[bcf(path = "TopicLabels/TopicLabel", json = "topic_label[]")]
+    #[bcf(
+        path = "2.1: TopicLabel | TopicLabels/TopicLabel",
+        json = "topic_label[]"
+    )]
     pub topic_labels: Vec<String>,
     /// The people who work on the project, usually their email addresses.
-    #[bcf(path = "Users/User", json = "users[]")]
+    #[bcf(path = "2.1: UserIdType | Users/User", json = "users[]")]
     pub users: Vec<String>,
     /// Types of BIM snippets, e.g. `.ifc`.
-    #[bcf(path = "SnippetTypes/SnippetType", json = "snippet_type[]")]
+    #[bcf(
+        path = "2.1: SnippetType | SnippetTypes/SnippetType",
+        json = "snippet_type[]"
+    )]
     pub snippet_types: Vec<String>,
     /// Stages of the project, e.g. `Preliminary Planning End`.
-    #[bcf(path = "Stages/Stage", json = "stage[]")]
+    #[bcf(path = "2.1: Stage | Stages/Stage", json = "stage[]")]
     pub stages: Vec<String>,
 }
 
@@ -108,10 +114,10 @@ pub struct DocumentFile {
 pub struct ArchiveFile {
     /// The path of the file with `/` between the folders, e.g. `models/walls.ifc`. For the file
     /// of a topic, it starts in the folder of the topic.
-    #[bcf(path = "@Path", json = "", format = "path", required)]
+    #[bcf(path = "@Path", format = "path", required)]
     pub path: Option<String>,
     /// The content of the file; empty if missing.
-    #[bcf(path = "Content", json = "")]
+    #[bcf(path = "Content")]
     pub content: Option<Data>,
 }
 
@@ -121,11 +127,7 @@ impl Document {
     pub fn new(version: Version) -> Self {
         Self {
             version,
-            project: None,
-            extensions: Extensions::default(),
-            topics: Vec::new(),
-            documents: Vec::new(),
-            files: Vec::new(),
+            ..Self::default()
         }
     }
 

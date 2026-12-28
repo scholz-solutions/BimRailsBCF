@@ -2,13 +2,13 @@
 //!
 //! [`fit`] leaves out what the version does not have, and gives texts the form that it asks for, by
 //! the annotations of the model. The only values with another meaning in each version are those of
-//! the cameras and the default of the visibility.
+//! the cameras and a visibility without a value.
 
 use std::any::Any;
 
 use crate::Number;
-use crate::model::{Camera, Document, OrthogonalCamera, PerspectiveCamera, Version};
-use crate::node::{Node, Path, filled, present};
+use crate::model::{Document, OrthogonalCamera, PerspectiveCamera, Version, Visibility};
+use crate::node::{Node, Path, is_filled, present};
 use crate::notices::{Notice, NoticeKind};
 use crate::rules::{Cx, holds, value};
 
@@ -28,8 +28,8 @@ impl Document {
     ///   of a file in the archive.
     ///
     /// Some content is only written differently in the other version. This is not reported. It
-    /// includes a missing `default_visibility`, which means `false` in BCF 3.0 and nothing in BCF
-    /// 2.1, so `false` is added there.
+    /// includes the missing truth values of a [`Visibility`], which mean `false` in BCF 3.0 and
+    /// nothing in BCF 2.1, so `false` is added there.
     ///
     /// No other values are made up. If the version requires more, e.g. the type and the status of
     /// a topic in BCF 3.0, or allows less, e.g. only angles from 45 to 60 degrees in BCF 2.1,
@@ -58,45 +58,49 @@ impl Document {
     pub fn convert(&mut self, version: Version) -> Vec<Notice> {
         let mut changes = Vec::new();
         let old = self.version;
-        let is_new = old != version;
-        for (number, topic) in self.topics.iter_mut().enumerate() {
-            let path = &Path::Field(&Path::Document, "topics");
-            let path = &Path::Number(path, number);
-            let path = &Path::Field(path, "viewpoints");
-            for (number, viewpoint) in topic.viewpoints.iter_mut().enumerate() {
-                let path = &Path::Number(path, number);
-                let path = &Path::Field(path, "camera");
-                match (version, &mut viewpoint.camera) {
-                    (Version::V3_0, Some(camera)) if is_new => {
-                        add_ratio(camera, path, &mut changes);
-                    }
-                    // A camera with an aspect ratio follows BCF 3.0, whatever version the document
-                    // has.
-                    (Version::V2_1, Some(Camera::Perspective(camera))) => {
-                        widen(camera, path, &mut changes);
-                    }
-                    _ => {}
-                }
-                // BCF 2.1 does not say what applies without a value.
-                if let Some(visibility) = &mut viewpoint.visibility
-                    && !visibility.is_blank()
-                    && is_new
-                    && version == Version::V2_1
-                {
-                    visibility.default_visibility.get_or_insert(false);
-                }
-            }
-        }
         self.version = version;
         fit(self, &Path::Document, (old, version), &mut changes);
         changes
     }
 }
 
+/// Rewrites what has another meaning in the new one of two versions.
+fn rewrite(
+    node: &mut dyn Node,
+    path: &Path<'_>,
+    (old, version): (Version, Version),
+    changes: &mut Vec<Notice>,
+) {
+    let (is_new, is_blank) = (old != version, node.is_blank());
+    let node: &mut dyn Any = node;
+    if let Some(camera) = node.downcast_mut::<PerspectiveCamera>() {
+        match version {
+            Version::V3_0 if is_new => add_ratio(&mut camera.aspect_ratio, path, changes),
+            // A camera with an aspect ratio follows BCF 3.0, whatever version the document has.
+            Version::V2_1 => widen(camera, path, changes),
+            Version::V3_0 => {}
+        }
+    } else if let Some(camera) = node.downcast_mut::<OrthogonalCamera>()
+        && (is_new && version == Version::V3_0)
+    {
+        add_ratio(&mut camera.aspect_ratio, path, changes);
+    } else if let Some(visibility) = node.downcast_mut::<Visibility>()
+        && (is_new && version == Version::V2_1 && !is_blank)
+    {
+        // BCF 2.1 does not say what applies without a value.
+        for flag in [
+            &mut visibility.default_visibility,
+            &mut visibility.spaces_visible,
+            &mut visibility.space_boundaries_visible,
+            &mut visibility.openings_visible,
+        ] {
+            flag.get_or_insert(false);
+        }
+    }
+}
+
 /// Adds the aspect ratio to a camera from BCF 2.1.
-fn add_ratio(camera: &mut Camera, path: &Path<'_>, changes: &mut Vec<Notice>) {
-    let (Camera::Perspective(PerspectiveCamera { aspect_ratio, .. })
-    | Camera::Orthogonal(OrthogonalCamera { aspect_ratio, .. })) = camera;
+fn add_ratio(aspect_ratio: &mut Option<Number>, path: &Path<'_>, changes: &mut Vec<Notice>) {
     if aspect_ratio.is_none() {
         *aspect_ratio = Some(ASPECT_RATIO.into());
         let text = "1, which BCF 3.0 prescribes for cameras from older versions";
@@ -136,25 +140,23 @@ fn fit(
     versions: (Version, Version),
     changes: &mut Vec<Notice>,
 ) {
+    rewrite(node, path, versions, changes);
     let (old, version) = versions;
     let fields = present(node);
     let cx = &Cx {
         version,
         fields: &fields,
     };
-    let members = node.parts().into_iter();
-    let members = members.map(|(member, slot)| (member, !filled(slot).is_empty()));
-    let members: Vec<_> = members.collect();
-    for ((member, is_filled), slot) in members.into_iter().zip(node.parts_mut()) {
+    for (member, slot) in node.parts_mut() {
         let path = &path.of_member(member);
         // Fields that exclude each other in every version stay.
         let is_missing = holds(member.forbidden, cx).is_some_and(|it| it.version.is_some());
         if is_missing {
-            slot.clear();
-            if is_filled {
+            if is_filled(slot) {
                 let text = format!("left out, because BCF {version} does not have it");
                 changes.push(change(path, NoticeKind::LeftOut, text));
             }
+            slot.clear();
             continue;
         }
         let before = value(

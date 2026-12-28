@@ -12,6 +12,16 @@ pub(crate) struct Cx<'a> {
     pub(crate) fields: &'a [&'static str],
 }
 
+impl Cx<'_> {
+    /// For rules that only depend on the version.
+    pub(crate) fn of(version: Version) -> Self {
+        Self {
+            version,
+            fields: &[],
+        }
+    }
+}
+
 /// A condition. It holds if one of its clauses does.
 pub(crate) type Cond = &'static [Clause];
 

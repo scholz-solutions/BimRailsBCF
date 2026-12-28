@@ -3,31 +3,18 @@
 
 use crate::xml::tree::Element;
 
-/// The types in the schema with the elements for their values.
-const TYPES: [(&str, &str, &str); 7] = [
-    ("TopicType", "TopicTypes", "TopicType"),
-    ("TopicStatus", "TopicStatuses", "TopicStatus"),
-    ("Priority", "Priorities", "Priority"),
-    ("TopicLabel", "TopicLabels", "TopicLabel"),
-    ("UserIdType", "Users", "User"),
-    ("SnippetType", "SnippetTypes", "SnippetType"),
-    ("Stage", "Stages", "Stage"),
-];
-
-/// The values in a schema as the element `Extensions`.
+/// The values in a schema as children of the element `Extensions`, each named after its type.
 pub(super) fn from_schema(schema: &Element) -> Element {
     let mut extensions = Element::new("Extensions");
     let mut types = Vec::new();
     find("simpleType", schema, &mut types);
-    for (name, list, value) in TYPES {
-        let own = types.iter().filter(|it| it.text_of("@name") == Some(name));
+    for own in types {
+        let name = own.text_of("@name").unwrap_or_default();
         let mut values = Vec::new();
-        own.for_each(|own| find("enumeration", own, &mut values));
+        find("enumeration", own, &mut values);
         let values = values.iter().filter_map(|it| it.child("@value"));
-        let values = values.map(|it| Element::with_text(value, it.text.clone()));
-        let mut list = Element::new(list);
-        list.children.extend(values);
-        extensions.children.push(list);
+        let values = values.map(|it| Element::with_text(name.to_owned(), it.text.clone()));
+        extensions.children.extend(values);
     }
     extensions
 }
@@ -46,29 +33,19 @@ fn find<'e>(name: &str, element: &'e Element, found: &mut Vec<&'e Element>) {
 /// The schema with the values of the element `Extensions`.
 pub(super) fn to_schema(extensions: &Element) -> Element {
     let attribute = |name, text: &str| Element::with_text(name, text.to_owned());
-    let mut redefine = Element::new("xs:redefine");
-    redefine
-        .children
-        .push(attribute("@schemaLocation", "markup.xsd"));
-    for (name, list, _) in TYPES {
-        let Some(list) = extensions.child(list) else {
-            continue;
-        };
-        let mut restriction = Element::new("xs:restriction");
-        restriction.children.push(attribute("@base", name));
-        for value in &list.children {
-            let mut enumeration = Element::new("xs:enumeration");
-            enumeration.children.push(attribute("@value", &value.text));
-            restriction.children.push(enumeration);
-        }
-        let mut own = Element::new("xs:simpleType");
-        own.children.push(attribute("@name", name));
-        own.children.push(restriction);
-        redefine.children.push(own);
-    }
-    let mut schema = Element::new("xs:schema");
-    let namespace = "http://www.w3.org/2001/XMLSchema";
-    schema.children.push(attribute("@xmlns:xs", namespace));
-    schema.children.push(redefine);
-    schema
+    let types = extensions.children.chunk_by(|a, b| a.name == b.name);
+    let types = types.map(|own| {
+        let name = &own[0].name;
+        let values = own.iter().map(|it| {
+            let value = attribute("@value", &it.text);
+            Element::with_children("xs:enumeration", [value])
+        });
+        let values = [attribute("@base", name)].into_iter().chain(values);
+        let restriction = Element::with_children("xs:restriction", values);
+        Element::with_children("xs:simpleType", [attribute("@name", name), restriction])
+    });
+    let location = attribute("@schemaLocation", "markup.xsd");
+    let redefine = Element::with_children("xs:redefine", [location].into_iter().chain(types));
+    let namespace = attribute("@xmlns:xs", "http://www.w3.org/2001/XMLSchema");
+    Element::with_children("xs:schema", [namespace, redefine])
 }
